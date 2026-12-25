@@ -1,4 +1,4 @@
-# 🎁 A New Year’s gift for Strix Halo — DACAN on Gufo, 152.6 tok/s on mixed prompts
+# 🎁 A New Year’s gift for Strix Halo — DACAN NVFP4 on Gufo, 152.6 tok/s on mixed prompts
 
 Hi r/StrixHalo 👋
 
@@ -12,6 +12,6 @@ The fun part was switching drafters. MTP Q8 won on the Russian subset, 108.12 vs
 
 We timed sequential API requests end to end. Four modes matched on visible text, lengths and finish reasons across 16 shared requests. The mixed runs hit their 384-token cap. This is an independent experiment on one machine.
 
-[Patch, build notes and timing data](https://github.com/Dreika99/Gufo-DACAN)
+[Patch, build notes and timing data](https://github.com/Dreika99/Gufo-DACAN-NVFP4)
 
 Thank you, **u/fedeizzo and the [Gufo team](https://github.com/gufo-org/gufo)**, for making this possible. Happy New Year! 🎄

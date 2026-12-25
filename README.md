@@ -1,4 +1,4 @@
-# 🎁 A New Year’s gift for Strix Halo
+# 🎁 A New Year’s gift for Strix Halo — DACAN NVFP4 on Gufo
 
 **DACAN on Gufo 0.45.0** · Community patch by Dreika · Linux / ROCm / gfx1151
 
