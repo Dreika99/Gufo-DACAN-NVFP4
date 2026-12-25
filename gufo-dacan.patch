@@ -1,0 +1,1063 @@
+diff --git a/src/families/qwen/qwen4exp_engine/dflash2_policy.hpp b/src/families/qwen/qwen4exp_engine/dflash2_policy.hpp
+index 135ed0935edcbeeffd70919b152ca5253d62e6ea..ca6c7fa5dbffb932a4ab000831231a1c40e321a3 100644
+--- a/src/families/qwen/qwen4exp_engine/dflash2_policy.hpp
++++ b/src/families/qwen/qwen4exp_engine/dflash2_policy.hpp
+@@ -22,6 +22,7 @@
+ #pragma once
+ 
+ #include <algorithm>
++#include <cstdlib>
+ #include <array>
+ #include <cstddef>
+ #include <cstdint>
+@@ -121,7 +122,13 @@ public:
+     rows = std::max(rows, sessions);
+     double ms;
+     if (sessions == 1 && rows <= 8) {
+-      ms = t_->one[rows];  // one session: measured per width
++      static const double slope = [] {
++        const char* value = std::getenv("GUFO_NV_SLOPE");
++        const int percent = value ? std::atoi(value) : 100;
++        return percent >= 40 && percent <= 200 ? percent * 0.01 : 1.0;
++      }();
++      ms = slope == 1.0 ? t_->one[rows] :
++           t_->one[1] + (t_->one[rows] - t_->one[1]) * slope;  // one session: measured per width
+     } else {
+       // sessions x one row, then the per-row slope of a batch
+       const double slope = t_->slope[sessions <= 3 ? 0 : sessions == 4 ? 1 : 2];
+diff --git a/src/families/qwen/qwen4exp_engine/engine.cpp b/src/families/qwen/qwen4exp_engine/engine.cpp
+index f1908a5e3aed80b7be353156990993c5585c399a..6db3a97614fa15ea55bb6efc72467614d7c54e0f 100644
+--- a/src/families/qwen/qwen4exp_engine/engine.cpp
++++ b/src/families/qwen/qwen4exp_engine/engine.cpp
+@@ -3,6 +3,7 @@
+ #include <algorithm>
+ #include <array>
+ #include <chrono>
++#include <cstdlib>
+ #include <cmath>
+ #include <cstring>
+ #include <gufo/ext/experimental/device_lora.hpp>
+@@ -244,6 +245,13 @@ std::shared_ptr<Model> Model::Load(
+          !m->device_->UseDraftSource(rocm::FromTensor(head), error_msg)))
+       return nullptr;
+   }
++  if (dflash && !m->mtp_weights_) {
++    if (const char* value = std::getenv("GUFO_NV_PREFIX")) {
++      const auto rows = std::atoi(value);
++      if (rows >= 8192 && rows <= 245760 && rows % 8192 == 0)
++        m->draft_prefix_ = static_cast<std::uint32_t>(rows);
++    }
++  }
+   if ((m->mtp_weights_ || !options.dflash_model_path.empty()) &&
+       m->device_->output().rows > m->draft_prefix_) {
+     std::vector<std::int32_t> specials;
+@@ -305,7 +313,7 @@ std::shared_ptr<Model> Model::Load(
+   // the drafter's Q2_K head); the drafter rescores the planar rows.
+   std::string planar_error;
+   const bool planar_head =
+-      m->builtin_traversal_ && m->device_->PlanarHeadEligible(&planar_error);
++      !std::getenv("GUFO_NV_FULL_HEAD") && m->builtin_traversal_ && m->device_->PlanarHeadEligible(&planar_error);
+   if (!planar_error.empty()) {
+     AssignError(error_msg, planar_error);
+     return nullptr;
+@@ -1662,9 +1670,19 @@ Dflash2::Request Session::D2Request(const PendingDecode& pending,
+   rq.st = &d2_;
+   rq.anchor = anchor;
+   rq.subset = D2DraftSubset(anchor);
++  // Only proposals change: full target still verifies each greedy token.
++  static const bool shortlist = std::getenv("GUFO_NV_SHORTLIST") != nullptr;
++  if (shortlist && !pending.sampled && model_->dflash_->HasSubset())
++    rq.subset = true;
+   rq.constrained = sampler.HasConstraint() || sampler.ForcedToken();
+   rq.pos = pending.base;
+   rq.n = static_cast<int>(pending.width) - 1;
++  static const int cap = [] {
++    const char* text = std::getenv("GUFO_NV_CAP");
++    return text ? std::atoi(text) : 0;
++  }();
++  if (cap > 0 && !pending.sampled && pending.alone)
++    rq.n = std::min(cap, rq.n);
+   rq.sampled = pending.sampled;
+   if (pending.sampled) {
+     const auto& cfg = sampler.config();
+@@ -1683,6 +1701,12 @@ Dflash2::Request Session::D2Request(const PendingDecode& pending,
+ 
+ void Session::D2Append(PendingDecode& pending, const Dflash2::Request& rq,
+                        int width, bool stop_at_eos) {
++  static const int limit = [] {
++    const char* text = std::getenv("GUFO_NV_WIDTH");
++    return text ? std::atoi(text) : 0;
++  }();
++  if (limit > 0 && limit <= 7 && !pending.sampled)
++    width = std::min(limit, static_cast<int>(rq.n));
+   pending.d2_proposed = true;
+   pending.d2_drafts = 0;
+   for (int j = 0; j < width && j < rq.n; ++j) {
+@@ -2211,6 +2235,8 @@ bool Session::FinishDecode(const DecodeRequest& request,
+     return request.stop_at_eos && model_->IsStopToken(token);
+   };
+   if (!pending.speculative) {
++    if (std::getenv("GUFO_NV_TRACE"))
++      std::fprintf(stderr, "NVK %zu %u 1\n", static_cast<std::size_t>(base), k);
+     // The pass downloaded its row into logits_, or screened it.
+     KeepScreenedRow(pending.screened_pass, 0, pending.batch_offset);
+     draft_length_.ObserveArToken();
+@@ -2418,6 +2444,8 @@ bool Session::FinishDecode(const DecodeRequest& request,
+           std::span<const float>(raw).subspan((keep - 1) * vocab, vocab),
+           *stop_token, sampler.config().logprobs);
+   }
++  if (std::getenv("GUFO_NV_TRACE"))
++    std::fprintf(stderr, "NVK %zu %u %u\n", static_cast<std::size_t>(base), k, static_cast<unsigned>(keep));
+   D2Commit(false, base, keep, pending.batch_offset);
+   float* row =
+       gpu_verification && !cpu_rows && !screened ? MutableLogits() : nullptr;
+diff --git a/src/families/qwen/qwen4exp_engine/rocm/device_model.cpp b/src/families/qwen/qwen4exp_engine/rocm/device_model.cpp
+index 7746871c2ea6658f72ef26000a89fda8bbc87dc2..67d3835327e00efea8d9899456ff5c393efafcae 100644
+--- a/src/families/qwen/qwen4exp_engine/rocm/device_model.cpp
++++ b/src/families/qwen/qwen4exp_engine/rocm/device_model.cpp
+@@ -1364,6 +1364,11 @@ struct Uploader {
+       d.ffn_up_exps = Projection(l.ffn_up_exps);
+       d.ffn_down_exps = Projection(l.ffn_down_exps);
+     }
++    if (!l.gate_scale.empty()) {
++      d.ffn_gate_exps.expert_scale = Copy(l.gate_scale).f32();
++      d.ffn_up_exps.expert_scale = Copy(l.up_scale).f32();
++      d.ffn_down_exps.expert_scale = Copy(l.down_scale).f32();
++    }
+     if (!split || !SplitSharedExpert(l, d)) {
+       d.shexp_gate = DenseProjection(l.shexp_gate, kShared);
+       d.shexp_up = DenseProjection(l.shexp_up, kShared);
+diff --git a/src/families/qwen/qwen4exp_engine/rocm/device_model.hpp b/src/families/qwen/qwen4exp_engine/rocm/device_model.hpp
+index 7d83573d1264d4b5b02d32228193473f840cd965..aa6047b1ca79956e36619aad4894a72caeb6bfc6 100644
+--- a/src/families/qwen/qwen4exp_engine/rocm/device_model.hpp
++++ b/src/families/qwen/qwen4exp_engine/rocm/device_model.hpp
+@@ -45,6 +45,7 @@ struct DeviceTensor {
+   /// allow it.
+   void* c12{nullptr};
+   void* c12_side{nullptr};
++  const float* expert_scale{nullptr};
+ 
+   [[nodiscard]] bool empty() const noexcept { return data == nullptr; }
+   [[nodiscard]] const float* f32() const noexcept {
+diff --git a/src/families/qwen/qwen4exp_engine/rocm/executor.cpp b/src/families/qwen/qwen4exp_engine/rocm/executor.cpp
+index 373f9712f96db4e987c6d70fb4671c0d3e8168e4..dddb54c0b441bef27de8e73a4a891737d5473766 100644
+--- a/src/families/qwen/qwen4exp_engine/rocm/executor.cpp
++++ b/src/families/qwen/qwen4exp_engine/rocm/executor.cpp
+@@ -1,3 +1,4 @@
++#include <cstdlib>
+ #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
+ 
+ #include "src/families/qwen/qwen4exp_engine/rocm/executor_internal.hpp"
+@@ -1044,7 +1045,7 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
+     // An extension's stages may read the recurrent state themselves.
+     e->default_stages_ = options.stages == nullptr ||
+                          typeid(*options.stages) == typeid(fn::Stages);
+-    e->lazy_rollback_ = e->default_stages_;
++    e->lazy_rollback_ = e->default_stages_ && !std::getenv("GUFO_NV_EAGER");
+     if (e->halo_mtp_ && e->default_stages_ && model.has_mtp() &&
+         c.vocab_size == 248320) {
+       // GreedyMtpPredictions handles at most seven drafts per call.
+@@ -1436,6 +1437,8 @@ bool Executor::CalibrateDecodeOverlap(std::string* error_msg) {
+   // A tie keeps the serial layout. The layouts' outputs are identical, so
+   // either choice changes only speed.
+   decode_overlap_ = best[1] < best[0];
++  if (const char* flag = std::getenv("GUFO_NV_OVERLAP"))
++    decode_overlap_ = std::atoi(flag) == 1;
+   return true;
+ }
+ 
+diff --git a/src/families/qwen/qwen4exp_engine/rocm/executor_layers.cpp b/src/families/qwen/qwen4exp_engine/rocm/executor_layers.cpp
+index 37a6a94185f1c532f4c0482c82d462efbbedc94f..f5bccd72aa2a3bb6272613e5448bc0d2d5687536 100644
+--- a/src/families/qwen/qwen4exp_engine/rocm/executor_layers.cpp
++++ b/src/families/qwen/qwen4exp_engine/rocm/executor_layers.cpp
+@@ -1,3 +1,5 @@
++#include <cstdlib>
++
+ #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
+ #include "src/families/qwen/qwen4exp_engine/rocm/executor_internal.hpp"
+ 
+@@ -460,6 +462,10 @@ bool Executor::Experts(const DeviceTensor& w, const float* x,
+         rc = qwen4exp_mmq_q5_K_moe_raw(w.data, x, ids, out, M, K, T, E, U,
+                                        stream_);
+         break;
++      case GgmlType::kNVFP4:
++        rc = qwen4exp_mmq_nvfp4_moe_raw(w.data, x, ids, out, M, K, T, E, U,
++                                        stream_);
++        break;
+       case GgmlType::kQ5_1:
+         rc = qwen4exp_mmq_q5_1_moe_raw(w.data, x, ids, out, M, K, T, E, U,
+                                        stream_);
+@@ -551,6 +557,14 @@ bool Executor::GatedExperts(const DeviceTensor& a, const DeviceTensor& b,
+                       error_msg)) {
+     return false;
+   }
++  if (a.type == GgmlType::kNVFP4) {
++    if (qwen4exp_nvfp4_scale(out, s_.up_e, ids, a.expert_scale, b.expert_scale,
++                             a.rows, n_tokens * n_used, a.experts, stream_)) {
++      AssignError(error_msg, "NVFP4 gate/up scaling failed");
++      return false;
++    }
++    return true;
++  }
+   Swiglu(out, s_.up_e, static_cast<std::size_t>(n_tokens) * n_used * a.rows,
+          stream_);
+   return true;
+@@ -1321,8 +1335,9 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
+       // matrix, then project the remaining gates beside the recurrence.
+       // No intervening stage may update either the input or the gates.
+       const auto& ab = l.ssm_alpha_beta;
++      static const bool no_split = std::getenv("GUFO_NV_NO_SPLIT") != nullptr;
+       const bool split =
+-          halo_wave32_ && default_stages_ && n_tokens >= 2 && n_tokens <= 8 &&
++          !no_split && halo_wave32_ && default_stages_ && n_tokens >= 2 && n_tokens <= 8 &&
+           !MatrixRows(n_tokens) && gdn_fused_state_ && !checkpoint.count &&
+           c.ssm_conv_kernel == 4 && heads.ssm_k == 16 && heads.ssm_v == 32 &&
+           heads.ssm_dim == 128 && w.rows == channels + heads.SsmValueDim() &&
+@@ -2582,8 +2597,61 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
+   // Tiled batches take the WMMA route: assignments compacted by expert
+   // into 16-row padded buckets, token rows narrowed to F16 once, then the
+   // F16 matrix-core GEMM per (expert, row tile).
+-  const bool wmma_experts = WmmaExperts(l, n_tokens);
+-  if (wmma_experts) {
++  static const bool nv_prefill = std::getenv("GUFO_NV_WMMA") != nullptr;
++  const bool nv_wide = nv_prefill && prefill_phase && routed_wide_tiles_ &&
++      l.ffn_gate_exps.type == GgmlType::kNVFP4 && !lora && used == 8 &&
++      c.hidden_size == 2048 && expert_ff == 512 && n_tokens > 8;
++  const bool wmma_experts = nv_wide || WmmaExperts(l, n_tokens);
++  static const bool short_nv = std::getenv("GUFO_NVFP4_BASELINE") == nullptr;
++  static const bool old_gate = std::getenv("GUFO_NV_OLD_GATE") != nullptr;
++  static const bool old_down = std::getenv("GUFO_NV_OLD_DOWN") != nullptr;
++  static const bool fresh = std::getenv("GUFO_NV_FRESH") != nullptr;
++  if (short_nv && l.ffn_gate_exps.type == GgmlType::kNVFP4 &&
++      n_tokens <= 8 && used == 8 && c.hidden_size == 2048 &&
++      expert_ff == 512 && !gated_ready_ && !down_ready_) {
++    const auto& g = l.ffn_gate_exps;
++    const auto& u = l.ffn_up_exps;
++    const auto& d = l.ffn_down_exps;
++    // up_e has 512 floats per slot. Each temporary Q8_1 row needs
++    // 2304 bytes per token (gate/up) or 576 bytes per slot (down).
++    if (old_gate && !GatedExperts(g, u, x, s_.ids, s_.gate_e, n_tokens, used, error_msg))
++      return false;
++    if (old_down) {
++      if (!old_gate && qwen4exp_nv_short(g.data, u.data, g.expert_scale, u.expert_scale,
++                         x, fresh ? nullptr : ReadyQ8(x, n_tokens, c.hidden_size), s_.ids,
++                         s_.gate_e, s_.up_e, slots, g.experts, stream_)) return false;
++      if (!Experts(d, s_.gate_e, s_.ids, s_.down_e, slots, 1, n_tokens, error_msg) ||
++          qwen4exp_nvfp4_scale(s_.down_e, nullptr, s_.ids, d.expert_scale, nullptr,
++                               d.rows, slots, d.experts, stream_)) return false;
++    } else if ((!old_gate && qwen4exp_nv_short(g.data, u.data, g.expert_scale, u.expert_scale,
++                          x, fresh ? nullptr : ReadyQ8(x, n_tokens, c.hidden_size), s_.ids,
++                          s_.gate_e, s_.up_e, slots, g.experts, stream_)) ||
++        qwen4exp_nv_short(d.data, nullptr, d.expert_scale, nullptr,
++                          s_.gate_e, nullptr, s_.ids, s_.down_e, s_.up_e,
++                          slots, d.experts, stream_)) {
++      AssignError(error_msg, "NVFP4 short projection failed");
++      return false;
++    }
++    if (lora)
++      AddLoraSlots(*lora, s_.gate_e, s_.down_e, slots, s_.ids);
++  } else if (nv_wide) {
++    RoutedCompact(s_.ids, s_.expert_counts, s_.routed_bounds, s_.routed_cursors,
++                  s_.rows_token, s_.rows_slot, n_tokens, used, c.num_experts, stream_);
++    PrepareHalfInput(x, n_tokens, c.hidden_size);
++    expert_stride_ = c.hidden_size;
++    const auto& g = l.ffn_gate_exps;
++    const auto& u = l.ffn_up_exps;
++    const auto& d = l.ffn_down_exps;
++    if (!NvPrefill(g.data, u.data, d.data, g.expert_scale, u.expert_scale,
++                   d.expert_scale, static_cast<const __half*>(s_.x_half),
++                   s_.routed_tiles, routed_wide_tiles_, s_.routed_bounds,
++                   s_.rows_token, s_.rows_slot, reinterpret_cast<__half*>(s_.gate_e),
++                   reinterpret_cast<__half*>(s_.up_e), reinterpret_cast<__half*>(s_.down_e),
++                   slots, HalfStride(c.hidden_size), stream_)) {
++      AssignError(error_msg, "NVFP4 WMMA prefill failed");
++      return false;
++    }
++  } else if (wmma_experts) {
+     RoutedCompact(s_.ids, s_.expert_counts, s_.routed_bounds, s_.routed_cursors,
+                   s_.rows_token, s_.rows_slot, n_tokens, used, c.num_experts,
+                   stream_);
+@@ -2702,6 +2770,12 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
+                                         slots, 1, n_tokens, error_msg)) {
+       return false;
+     }
++    if (down.type == GgmlType::kNVFP4 &&
++        qwen4exp_nvfp4_scale(s_.down_e, nullptr, s_.ids, down.expert_scale,
++                             nullptr, down.rows, slots, down.experts, stream_)) {
++      AssignError(error_msg, "NVFP4 down scaling failed");
++      return false;
++    }
+     if (lora)
+       AddLoraSlots(*lora, s_.gate_e, s_.down_e, slots, s_.ids);
+   }
+diff --git a/src/families/qwen/qwen4exp_engine/rocm/executor_passes.cpp b/src/families/qwen/qwen4exp_engine/rocm/executor_passes.cpp
+index 4311f67f11fef7bcc3b8859522a905e3cc5b81bb..385a2afae2f597bf722eb2d7f4716fa98d3e485a 100644
+--- a/src/families/qwen/qwen4exp_engine/rocm/executor_passes.cpp
++++ b/src/families/qwen/qwen4exp_engine/rocm/executor_passes.cpp
+@@ -1,3 +1,5 @@
++#include <cstdio>
++#include <cstdlib>
+ #include <gufo/ext/experimental/hip_utils.hpp>
+ #include <utility>
+ 
+@@ -12,7 +14,7 @@ namespace gufo::models::qwen4exp::rocm {
+ bool Executor::Run(Session& session, std::uint64_t key, bool graph,
+                    const std::function<bool()>& pass, std::string* error_msg,
+                    bool synchronize, bool warm) const {
+-  if (!allow_decode_graphs_)
++  if (!allow_decode_graphs_ || std::getenv("GUFO_NV_TRACE"))
+     graph = false;
+   // Every pass (and so every capture) ends with its weight prefetches joined.
+   const auto body = [&] {
+@@ -731,6 +733,30 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
+     session.vision_input_.Inject(s_.res, start_pos, n, c.hidden_size,
+                                  c.hc_count, stream_);
+   }
++  // Diagnostic path only. Never copy activations during graph capture.
++  static const bool trace = std::getenv("GUFO_NV_TRACE") != nullptr;
++  const auto probe = [&](unsigned layer, char stage, const void* src, unsigned stride) {
++    if (!trace || prefill_phase || n > 8) return true;
++    std::vector<std::uint32_t> v(n * stride);
++    if (!Check(hipMemcpyAsync(v.data(), src, v.size() * sizeof(v[0]),
++                              hipMemcpyDeviceToHost, stream_), "trace read", error_msg) ||
++        !Check(hipStreamSynchronize(stream_), "trace wait", error_msg)) return false;
++    unsigned unique = 0, pairs = 0, counts[256]{};
++    for (unsigned r = 0; r < n; ++r) {
++      unsigned long long h = 14695981039346656037ull;
++      for (unsigned j = 0; j < stride; ++j) {
++        const auto w = v[r * stride + j];
++        h = (h ^ w) * 1099511628211ull;
++        if (stage == 'I' && w < 256) {
++          unique += counts[w] == 0;
++          pairs += counts[w]++ & 1;
++        }
++      }
++      std::fprintf(stderr, "NVH %u %u %c %u %llx\n", n, layer, stage, r, h);
++    }
++    if (stage == 'I') std::fprintf(stderr, "NVR %u %u %u\n", n, unique, pairs);
++    return true;
++  };
+   const auto& layers = model_->layers();
+   PassCheckpoints pass_rows;
+   for (const auto* checkpoint : checkpoints)
+@@ -766,6 +792,8 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
+     }
+     if (!MixerInput(l, il, n, normed, sparse, error_msg))
+       return false;
++    if (trace && (!probe(il, 'M', s_.mixed, c.hidden_size) ||
++                  !probe(il, 'R', s_.res, c.HcDim()))) return false;
+     // The mixer settled the residual (a decode pass's last combine runs in
+     // it) and wrote this layer's mixed read: the drafter's features.
+     if (dflash2())
+@@ -795,6 +823,7 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
+       return false;
+     }
+ 
++    if (!probe(il, 'A', s_.block_out, c.hidden_size)) return false;
+     const float* next_norm = NextNorm(il);
+     const float* next_inject =
+         next_norm != nullptr ? InjectWeights(layers[il + 1].hc_attn) : nullptr;
+@@ -813,7 +842,8 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
+       steer_ = mixer_steer;
+       // A decode pass's MoE epilogue runs in the next layer's fused mixer
+       // when the combine below joins it.
+-      const bool defer_epilogue = !prefill_phase && next_norm != nullptr &&
++      static const bool defer = std::getenv("GUFO_NV_SEPARATE") == nullptr;
++      const bool defer_epilogue = defer && !prefill_phase && next_norm != nullptr &&
+                                   il + 1 < end_layer &&
+                                   FusedMixer(layers[il + 1].hc_attn, rows);
+       if (!FfnOutput(l, rows, defer_epilogue, error_msg))
+@@ -866,6 +896,15 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
+     } else if (!finish(n)) {
+       return false;
+     }
++    if (trace && c.hidden_size == 2048 && c.num_experts_used == 8 &&
++        (!probe(il, 'I', s_.ids, 8) ||
++         !probe(il, 'F', s_.mixed, c.hidden_size) ||
++         !probe(il, 'B', s_.res, c.HcDim()) ||
++         !probe(il, 'W', s_.weights, 8) ||
++         !probe(il, 'L', s_.router, c.num_experts + 1) ||
++         !probe(il, 'S', s_.shexp_out, c.hidden_size) ||
++         !probe(il, 'G', s_.gate_e, 8 * 512) ||
++         !probe(il, 'D', s_.down_e, 8 * c.hidden_size))) return false;
+     normed = next_norm != nullptr;
+     // A pass whose n-gram rows were not prefetched (a prompt's first) waits
+     // for the table read at the PLE layer: yield right after it as well.
+diff --git a/src/families/qwen/qwen4exp_engine/rocm/kernels.hpp b/src/families/qwen/qwen4exp_engine/rocm/kernels.hpp
+index 2990c1f0bf73d8715dad4f5503bae104e7f2758c..79f1c51e593caafd77c183ad2bd2631619b38d91 100644
+--- a/src/families/qwen/qwen4exp_engine/rocm/kernels.hpp
++++ b/src/families/qwen/qwen4exp_engine/rocm/kernels.hpp
+@@ -93,6 +93,13 @@ void RestoreGdnState(float* state, RollbackRows snapshots, std::uint32_t keep,
+                      hipStream_t stream);
+ 
+ /// GGUF type ids the runtime accepts for the small-matrix and lookup paths.
++bool NvPrefill(const void* gate, const void* up, const void* down,
++               const float* gs, const float* us, const float* ds, const __half* x,
++               const std::int32_t* tiles, std::uint32_t ntiles,
++               const std::int32_t* bounds, const std::int32_t* tokens,
++               const std::int32_t* slots, __half* g, __half* u, __half* y,
++               std::size_t count, std::size_t stride, hipStream_t stream);
++
+ enum class WeightType : std::uint32_t {
+   kF32 = 0,
+   kF16 = 1,
+diff --git a/src/families/qwen/qwen4exp_engine/rocm/kernels_routed_gemm.hip.cpp b/src/families/qwen/qwen4exp_engine/rocm/kernels_routed_gemm.hip.cpp
+index f87a1717f667823f712797c9edff1945487a408b..27aed158fd138f1fbce09f150dfa6f36c9cd4cbf 100644
+--- a/src/families/qwen/qwen4exp_engine/rocm/kernels_routed_gemm.hip.cpp
++++ b/src/families/qwen/qwen4exp_engine/rocm/kernels_routed_gemm.hip.cpp
+@@ -567,7 +567,7 @@ __device__ __forceinline__ const __half* RoutedInput(
+ // not depend on the tile height or on the other rows in the pass.
+ //
+ // grid (ceil(m / 128), tiles): `tiles[y]` is expert | (128-token tile << 16).
+-template<WeightType kType>
++template<WeightType kType, bool nv = false>
+ __launch_bounds__(256) __global__
+     void RoutedDownF16Kernel(const void* __restrict__ w,
+                              const __half* __restrict__ x,
+@@ -577,7 +577,7 @@ __launch_bounds__(256) __global__
+                              const std::int32_t* __restrict__ rows_out,
+                              __half* __restrict__ out, std::size_t m,
+                              std::size_t k, std::size_t x_stride,
+-                             std::size_t out_stride) {
++                             std::size_t out_stride, const float* globals) {
+   constexpr int BN = 128;
+   constexpr int BK = 2;  // K32 blocks per stage
+   constexpr int kTokTiles = BN / 16;
+@@ -610,7 +610,7 @@ __launch_bounds__(256) __global__
+       std::min(kTokTiles, (bucket_rows - t_local + 15) / 16);
+   const int num_kb = static_cast<int>(k / 32);
+   const int m_i = static_cast<int>(m);
+-  const std::size_t row_bytes = kQ5K   ? (k / 256) * kQ5KBlockBytes
++  const std::size_t row_bytes = nv ? k / 64 * 36 : kQ5K   ? (k / 256) * kQ5KBlockBytes
+                                 : kQ6K ? (k / 256) * kQ6KBlockBytes
+                                        : (k / 32) * kBlockBytes;
+ 
+@@ -669,7 +669,16 @@ __launch_bounds__(256) __global__
+   for (int i = 0; i < kActFetch; ++i)
+     a_data[i] = make_uint4(0u, 0u, 0u, 0u);
+   const auto fetch_stage = [&]<int S>(int kb0) {
+-    if constexpr (kQ5K) {
++    if constexpr (nv) {
++      // Each lane fetches the two 16-value subblocks it will decode.
++      const auto* blk = w_row + (kb0 / 2) * 36;
++#pragma unroll
++      for (int j = 0; j < BK; ++j) {
++        const int offset = 2 * j + f_c;
++        __builtin_memcpy(&w_codes[S][j], blk + 4 + 8 * offset, 8);
++        w_head[S][j] = blk[offset];
++      }
++    } else if constexpr (kQ5K) {
+       // Superblock: d, dmin, 12 scale/min bytes | 32 high-bit bytes |
+       // 128 code bytes; kb0 and kb0 + 1 share the same 32-byte nibble group.
+       const int sb32 = kb0 % 8;
+@@ -731,7 +740,21 @@ __launch_bounds__(256) __global__
+       std::uint32_t scale_bias;
+       std::uint32_t q5k_high = 0;
+       uint4 c;
+-      if constexpr (kQ5K) {
++      if constexpr (nv) {
++        // Scale the doubled E2M1 code by half the UE4M3 amplitude.
++        const unsigned d = w_head[S][kb];
++        const float scale = d < 8 ? d * (1.0f / 1024.0f)
++            : d >= 127 ? 0.0f : __builtin_bit_cast(float, (119u << 23) + (d << 20));
++        scale_bias = __builtin_bit_cast(std::uint32_t, __floats2half2_rn(scale, 0));
++        const auto decode = [](unsigned q) {
++          const unsigned select = q & 0x07070707u;
++          const unsigned pos = __builtin_amdgcn_perm(0x0c080604u, 0x03020100u, select);
++          const unsigned neg = __builtin_amdgcn_perm(0xf4f8fafcu, 0xfdfeff00u, select);
++          return __builtin_amdgcn_perm(neg, pos, 0x03020100u | ((q & 0x08080808u) >> 1));
++        };
++        const uint4 raw = w_codes[S][kb];
++        c = make_uint4(decode(raw.x), decode(raw.y), decode(raw.x >> 4), decode(raw.y >> 4));
++      } else if constexpr (kQ5K) {
+         const int sb32 = (kb0 % 8) + kb;
+         const uint4 h = q5k_h[S];
+         const uint4 qh = q5k_qh[S];
+@@ -861,6 +884,7 @@ __launch_bounds__(256) __global__
+ 
+   // Lane (token n, rows 2i + half) holds acc[j][i]: stage F16 values per
+   // half tile, then store each token's 128 rows as 16-byte chunks.
++  const float global = nv ? globals[expert] : 1.0f;
+   __half* scratch = reinterpret_cast<__half*>(lds);
+ #pragma unroll
+   for (int part = 0; part < BN / kEpiTokens; ++part) {
+@@ -874,7 +898,7 @@ __launch_bounds__(256) __global__
+ #pragma unroll
+       for (int i = 0; i < 8; ++i)
+         scratch[((jj * 16) + sub_lane) * kOutStride + (wave_id * 16) + (2 * i) +
+-                half_id] = __float2half(acc[j][i]);
++                half_id] = __float2half(acc[j][i] * global);
+     }
+     __syncthreads();
+ #pragma unroll
+@@ -1205,6 +1229,36 @@ __launch_bounds__(256) __global__
+ 
+ }  // namespace
+ 
++static __global__ void NvActivate(const __half* g, __half* u) {
++  const int i = blockIdx.x * 256 + threadIdx.x;
++  const float v = __half2float(g[i]);
++  u[i] = __float2half((v / (1 + __expf(-v))) * __half2float(u[i]));
++}
++
++bool NvPrefill(const void* gate, const void* up, const void* down,
++               const float* gs, const float* us, const float* ds, const __half* x,
++               const std::int32_t* tiles, std::uint32_t ntiles,
++               const std::int32_t* bounds, const std::int32_t* tokens,
++               const std::int32_t* slots, __half* g, __half* u, __half* y,
++               std::size_t count, std::size_t stride, hipStream_t stream) {
++  if (!gs || !us || !ds || !ntiles) return false;
++  // All matrices have dimensions divisible by 128. Scatter the two
++  // projections into slot order, then read the result in that order.
++  const auto launch = [&](const void* w, const float* scales, const __half* in,
++                          const std::int32_t* ids, __half* out,
++                          int m, int k, std::size_t pitch) {
++    hipLaunchKernelGGL((RoutedDownF16Kernel<WeightType::kQ8_0, true>),
++                       dim3(m / 128, ntiles), dim3(256), 0, stream,
++                       w, in, tiles, bounds, ids, slots, out, m, k, pitch, m, scales);
++    return hipGetLastError() == hipSuccess;
++  };
++  if (!launch(gate, gs, x, tokens, g, 512, 2048, stride) ||
++      !launch(up, us, x, tokens, u, 512, 2048, stride)) return false;
++  hipLaunchKernelGGL(NvActivate, dim3(count * 2), dim3(256), 0, stream, g, u);
++  return hipGetLastError() == hipSuccess &&
++         launch(down, ds, u, slots, y, 2048, 512, 512);
++}
++
+ std::size_t RoutedCompactRows(std::size_t slots, std::size_t n_experts) {
+   return slots + (n_experts * (kRoutedTileTokens - 1));
+ }
+@@ -1293,7 +1347,7 @@ bool RoutedF16Gemm(const void* w, WeightType type, const __half* x,
+         return false;
+       hipLaunchKernelGGL(kernel, grid, dim3(kThreads), 0, stream, w, x, tiles,
+                          pad_bounds, rows_in, rows_out, out_half, m, k,
+-                         x_stride, out_stride);
++                         x_stride, out_stride, nullptr);
+       return true;
+     }
+     default:
+diff --git a/src/families/qwen/qwen4exp_mmq/CMakeLists.txt b/src/families/qwen/qwen4exp_mmq/CMakeLists.txt
+index 0353034bfd6c3d2bde89c97352d19b9b33cccb20..4b778dac69cdb7e933dcf5b70fb74de1c1e688e6 100644
+--- a/src/families/qwen/qwen4exp_mmq/CMakeLists.txt
++++ b/src/families/qwen/qwen4exp_mmq/CMakeLists.txt
+@@ -23,3 +23,7 @@ target_compile_options(gufo_qwen_qwen4exp_mmq PRIVATE
+ target_include_directories(gufo_qwen_qwen4exp_mmq SYSTEM PUBLIC
+   ${CMAKE_CURRENT_SOURCE_DIR})
+ target_link_libraries(gufo_qwen_qwen4exp_mmq PUBLIC hip::host roc::hipblas)
++
++# Keep the separate and fused NVFP4 reductions numerically comparable.
++set_property(SOURCE mmvq.hip.cpp qwen4exp_mmq.hip.cpp APPEND PROPERTY
++  COMPILE_OPTIONS -fno-fast-math -ffp-contract=off)
+diff --git a/src/families/qwen/qwen4exp_mmq/common.hpp b/src/families/qwen/qwen4exp_mmq/common.hpp
+index 583a6d020b19d2e68268f2bde26558e7a8003312..8be6ca86deb2af2ecb103f273d09a5a39f81b84d 100644
+--- a/src/families/qwen/qwen4exp_mmq/common.hpp
++++ b/src/families/qwen/qwen4exp_mmq/common.hpp
+@@ -622,18 +622,12 @@ static __device__ __forceinline__ float ggml_hip_ue4m3_to_fp32(uint8_t x) {
+     const __hip_fp8_e4m3_fnuz xf = *reinterpret_cast<const __hip_fp8_e4m3_fnuz *>(&bits);
+     return static_cast<float>(xf) / 2;
+ #else
+-    if (x == 0 || (x == 0x7F && x != 0xFF)) { // Convert NaN to 0.0f
+-        return 0.0f;
+-    }
+-    const int exp = (x >> 3) & 0xF;
+-    const int man = x & 0x7;
+-    float raw;
+-    if (exp == 0) {
+-        raw = ldexpf((float) man, -9);
+-    } else {
+-        raw = ldexpf(1.0f + (float) man / 8.0f, exp - 7);
+-    }
+-    return static_cast<float>(raw / 2);
++    // E4M3 positive normal: rebase exponent to FP32 and halve for the
++    // doubled E2M1 table. Subnormals are exact multiples of 2^-10.
++    const unsigned d = x & 127u;
++    if (d == 127) return 0.0f;
++    if (d < 8) return d * (1.0f / 1024.0f);
++    return __builtin_bit_cast(float, (119u << 23) + (d << 20));
+ #endif // defined(CDNA3) && defined(FP8_AVAILABLE) && HIP_VERSION >= 60200000
+ }
+ 
+diff --git a/src/families/qwen/qwen4exp_mmq/mmvq.hip.cpp b/src/families/qwen/qwen4exp_mmq/mmvq.hip.cpp
+index 97c64199e0ff046efba68cc1f6caaa5976f2d1d8..53c333cbc31f71d45e15c97491a91c315dc7fad9 100644
+--- a/src/families/qwen/qwen4exp_mmq/mmvq.hip.cpp
++++ b/src/families/qwen/qwen4exp_mmq/mmvq.hip.cpp
+@@ -77,13 +77,24 @@ __launch_bounds__(32 * token_waves, 1) static __global__
+             __fmul_rn(__half2float(planar_d), static_cast<float>(sumi));
+         sum[j] = __builtin_fmaf(p, __low2float(y->ds), sum[j]);
+       } else {
+-        sum[j] += vec_dot_q8_0_q8_1(
+-            weights, input + token * stride_col_y + kbx,
+-            row_offset + kbx, kqs);
+-      }
+-      if constexpr (has_gate) {
+-        gate_sum[j] += vec_dot_q8_0_q8_1(
+-            gate, input + token * stride_col_y + kbx, row_offset + kbx, kqs);
++        // Match the explicit one-row and GDN-tail FMA chains even
++        // under strict FP. The shared gate rounds the other scale first.
++        const auto* y = input + token * stride_col_y + kbx;
++        const float dx = __low2float(y->ds);
++        const auto accumulate = [&](const void* src, bool gating, float acc) {
++          const auto* w = static_cast<const block_q8_0*>(src) + row_offset + kbx;
++          int dot = 0;
++#pragma unroll
++          for (int i = 0; i < vdr; ++i)
++            dot = ggml_hip_dp4a(get_int_b2(w->qs, kqs+i),
++                               get_int_b4(y->qs, kqs+i), dot);
++          const float dw = __half2float(w->d);
++          const float p = __fmul_rn(gating ? dx : dw, static_cast<float>(dot));
++          return __builtin_fmaf(p, gating ? dw : dx, acc);
++        };
++        sum[j] = accumulate(weights, false, sum[j]);
++        if constexpr (has_gate)
++          gate_sum[j] = accumulate(gate, true, gate_sum[j]);
+       }
+     }
+   }
+@@ -488,6 +499,7 @@ typedef float (*vec_dot_q_hip_t)(const void * __restrict__ vbq, const block_q8_1
+ static constexpr __device__ vec_dot_q_hip_t get_vec_dot_q_hip(ggml_type type) {
+     switch (type) {
+         case GGML_TYPE_Q5_1:    return vec_dot_q5_1_q8_1;
++        case GGML_TYPE_NVFP4:   return vec_dot_nvfp4_q8_1;
+         case GGML_TYPE_Q8_0:    return vec_dot_q8_0_q8_1;
+         case GGML_TYPE_Q4_K:    return vec_dot_q4_K_q8_1;
+         case GGML_TYPE_Q5_K:    return vec_dot_q5_K_q8_1;
+@@ -499,6 +511,7 @@ static constexpr __device__ vec_dot_q_hip_t get_vec_dot_q_hip(ggml_type type) {
+ static constexpr __host__ __device__ int get_vdr_mmvq(ggml_type type) {
+     switch (type) {
+         case GGML_TYPE_Q5_1:    return VDR_Q5_1_Q8_1_MMVQ;
++        case GGML_TYPE_NVFP4:   return VDR_NVFP4_Q8_1_MMVQ;
+         case GGML_TYPE_Q8_0:    return VDR_Q8_0_Q8_1_MMVQ;
+         case GGML_TYPE_Q4_K:    return VDR_Q4_K_Q8_1_MMVQ;
+         case GGML_TYPE_Q5_K:    return VDR_Q5_K_Q8_1_MMVQ;
+@@ -1567,8 +1580,15 @@ static void launch_q8(const void* weights, const void* gate, const block_q8_1* i
+       }
+       return;
+     }
+-    if constexpr (tokens == 2 || tokens == 3) {
+-        if (gate && k == 2048 && rows == 512 && input_stride == 64 &&
++    // Select one arithmetic for every width. With strict FP the generic
++    // dot and the explicit pair FMA chain can land on different Q8 codes.
++    if constexpr (tokens >= 1 && tokens <= 8) {
++        static const int mode = [] {
++            const char* s = std::getenv("GUFO_NV_SHARED");
++            return s ? std::atoi(s) : 0;
++        }();
++        const bool pair = mode == 2 || (mode == 1 && (tokens == 2 || tokens == 3));
++        if (pair && gate && k == 2048 && rows == 512 && input_stride == 64 &&
+             is_gfx1151_wave32()) {
+             mul_mat_q8_gate_pair<tokens><<<rows / 2, 128, 0, stream>>>(
+                 weights, gate, input, output);
+@@ -2744,6 +2764,10 @@ void mul_mat_vec_moe_dispatch(const void* weights, ggml_type type,
+                  (type == GGML_TYPE_Q5_1 || type == GGML_TYPE_Q8_0 ||
+                   type == GGML_TYPE_Q5_K || type == GGML_TYPE_Q6_K)));
+     switch (type) {
++        case GGML_TYPE_NVFP4:
++            launch_moe<GGML_TYPE_NVFP4, 4>(weights, input, ids, output, k,
++                rows, tokens, experts_used, input_stride, stream);
++            return;
+         case GGML_TYPE_Q5_1:
+           // Down projection slots have independent inputs. Wider row tiles
+           // reuse each short input without changing its dot-product sum.
+diff --git a/src/families/qwen/qwen4exp_mmq/qwen4exp_ggml_stubs.h b/src/families/qwen/qwen4exp_mmq/qwen4exp_ggml_stubs.h
+index 2defb11cd254279442bdadd26504c32def28f185..2c9f47a3c0569721d4c0afcc5038e9b34a227416 100644
+--- a/src/families/qwen/qwen4exp_mmq/qwen4exp_ggml_stubs.h
++++ b/src/families/qwen/qwen4exp_mmq/qwen4exp_ggml_stubs.h
+@@ -252,7 +252,7 @@ inline size_t ggml_type_size(enum ggml_type t) {
+         case GGML_TYPE_IQ4_NL:  return 18;
+         case GGML_TYPE_IQ4_XS:  return 136;
+         case GGML_TYPE_MXFP4:   return 17;
+-        case GGML_TYPE_NVFP4:   return 18;
++        case GGML_TYPE_NVFP4:   return 36;
+         case GGML_TYPE_Q1_0:    return 36;
+         default:                return 0;
+     }
+diff --git a/src/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h b/src/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h
+index bc0ee33d12846d141503a763d8cd2d86e70ead6f..db750e662643fe8b7a44f35c89e992a4ab690904 100644
+--- a/src/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h
++++ b/src/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h
+@@ -14,6 +14,15 @@ constexpr bool qwen4exp_mmq_moe_down_view(int k) {
+ extern "C" {
+ int qwen4exp_mmq_init(int device);
+ 
++int qwen4exp_nv_short(const void* gate, const void* up,
++    const float* gs, const float* us, const float* x, const void* ready,
++    const int32_t* ids, float* out, void* scratch, int slots, int experts,
++    hipStream_t stream);
++
++int qwen4exp_nvfp4_scale(float* out, const float* up, const int32_t* ids,
++                         const float* scale, const float* up_scale,
++                         int rows, int slots, int experts, hipStream_t stream);
++
+ // Frees the scratch arena of a stream about to be destroyed (waits for its queued work).
+ void qwen4exp_mmq_release_stream(hipStream_t stream);
+ 
+@@ -289,6 +298,11 @@ int qwen4exp_mmq_q4_K_moe_raw(
+     int M, int K, int n_tokens, int n_experts, int n_expert_used,
+     hipStream_t stream);
+ 
++int qwen4exp_mmq_nvfp4_moe_raw(
++    const void * W, const float * X_f32, const int32_t * ids, float * out,
++    int M, int K, int n_tokens, int n_experts, int n_expert_used,
++    hipStream_t stream);
++
+ int qwen4exp_mmq_q5_1_moe_raw(
+     const void * W, const float * X_f32, const int32_t * ids, float * out,
+     int M, int K, int n_tokens, int n_experts, int n_expert_used,
+diff --git a/src/families/qwen/qwen4exp_mmq/qwen4exp_mmq.hip.cpp b/src/families/qwen/qwen4exp_mmq/qwen4exp_mmq.hip.cpp
+index 3e13b962406547307072275c9f5855f53baf1a19..f1cbdf92c1ce826eb16bddd51ca1a9e5014f0963 100644
+--- a/src/families/qwen/qwen4exp_mmq/qwen4exp_mmq.hip.cpp
++++ b/src/families/qwen/qwen4exp_mmq/qwen4exp_mmq.hip.cpp
+@@ -13,7 +13,164 @@ namespace qwen4exp_mmq {
+ // sharing this tier in one process never see each other's hints.
+ static thread_local int g_routed_max_expert_rows = 0;
+ static thread_local int g_routed_tile_cols = 0;
++// Decode and short verification on the 2048 x 512 Qwen4 trunk.
++// Gate/up share activation loads. A half-wave covers one down row.
++template<bool gate, int R, bool pair>
++static __global__ void nv_short(const block_nvfp4* a, const block_nvfp4* b,
++    const float* as, const float* bs, const block_q8_1* x, const int32_t* ids,
++    float* out, int experts) {
++  constexpr int M = gate ? 512 : 2048, K = gate ? 2048 : 512;
++  constexpr int width = gate ? 32 : 16;
++  const int slot = blockIdx.y, id = ids[slot];
++  // Interleave slots by stripe so repeated experts hit the same cache lines.
++  const int block = blockIdx.x + blockIdx.z * gridDim.x;
++  const int row0 = (block * (blockDim.x / width) + threadIdx.x / width) * R;
++  const int lane = threadIdx.x % width;
++  if (uint32_t(id) >= uint32_t(experts)) {
++    if (!lane) for (int r = 0; r < R; ++r) out[slot * M + row0 + r] = 0;
++    return;
++  }
++  int other = -1;
++  if constexpr (pair) {
++    // All lanes in a wave see the same expert. Match by rank within its mask.
++    const int l = threadIdx.x % 32;
++    const unsigned lo = __ballot(l < gridDim.y && ids[l] == id);
++    const unsigned hi = __ballot(l + 32 < gridDim.y && ids[l + 32] == id);
++    const unsigned long long mask = lo | (static_cast<unsigned long long>(hi) << 32);
++    if (__popcll(mask & ((1ull << slot) - 1)) & 1) return;
++    const auto rest = mask & ~((2ull << slot) - 1);
++    if (rest) other = __ffsll(rest) - 1;
++  }
++  const auto* second = x + (other < 0 ? 0 : (gate ? other / 8 : other) * (K / 32));
++  x += (gate ? slot / 8 : slot) * (K / 32);
++  float g[R] = {}, u[R] = {}, g2[R] = {}, u2[R] = {};
++#pragma unroll
++  for (int j = lane; j < K / 32; j += width) {
++    const int base = (id * M + row0) * (K / 64) + j / 2;
++#pragma unroll
++    for (int r = 0; r < R; ++r) {
++      const int i = base + r * (K / 64);
++      g[r] += vec_dot_nvfp4_q8_1(a, x + (j & ~1), i, 4 * (j & 1));
++      if constexpr (pair)
++        if (other >= 0)
++          g2[r] += vec_dot_nvfp4_q8_1(a, second + (j & ~1), i, 4 * (j & 1));
++      if constexpr (pair && gate)
++        if (other >= 0)
++          u2[r] += vec_dot_nvfp4_q8_1(b, second + (j & ~1), i, 4 * (j & 1));
++      if constexpr (gate)
++        u[r] += vec_dot_nvfp4_q8_1(b, x + (j & ~1), i, 4 * (j & 1));
++    }
++  }
++#pragma unroll
++  for (int r = 0; r < R; ++r) {
++    float v = warp_reduce_sum<width>(g[r]) * as[id];
++    if constexpr (gate) {
++      const float up = warp_reduce_sum<width>(u[r]) * bs[id];
++      v = v / (1.0f + __expf(-v)) * up;
++    }
++    if (lane == r) out[slot * M + row0 + r] = v;
++    if constexpr (pair) {
++      if (other >= 0) {
++        float v2 = warp_reduce_sum<width>(g2[r]) * as[id];
++        if constexpr (gate) {
++          const float up2 = warp_reduce_sum<width>(u2[r]) * bs[id];
++          v2 = v2 / (1.0f + __expf(-v2)) * up2;
++        }
++        if (lane == r) out[other * M + row0 + r] = v2;
++      }
++    }
++  }
++}
++
++extern "C" int qwen4exp_nv_short(const void* gate, const void* up,
++    const float* gs, const float* us, const float* x, const void* ready,
++    const int32_t* ids, float* out, void* scratch, int slots, int experts,
++    hipStream_t stream) {
++  if (!gs || (up && !us) || !scratch || slots % 8) return -1;
++  const int k = up ? 2048 : 512, n = up ? slots / 8 : slots;
++  if (!ready) {
++    quantize_row_q8_1_hip(x, nullptr, scratch, GGML_TYPE_NVFP4, k, k, k, k*n,
++                          k, 1, n, 1, stream);
++    if (hipGetLastError() != hipSuccess) return -2;
++    ready = scratch;
++  }
++  static const int stripes = [] {
++    const char* s = std::getenv("GUFO_NV_STRIPES");
++    const int n = s ? std::atoi(s) : 1;
++    return n >= 1 && n <= 128 && (n & (n - 1)) == 0 ? n : 1;
++  }();
++  static const bool pair = std::getenv("GUFO_NV_PAIR") != nullptr;
++  const auto* a = static_cast<const block_nvfp4*>(gate);
++  const auto* b = static_cast<const block_nvfp4*>(up);
++  const auto* q = static_cast<const block_q8_1*>(ready);
++  const auto launch = [&](auto mode) {
++    constexpr bool paired = decltype(mode)::value;
++    static const int g = [] {
++      const char* s = std::getenv("GUFO_NV_GATE");
++      const int v = s ? std::atoi(s) : 0;
++      return v > 0 && v <= 128 && (v & (v-1)) == 0 ? v : 0;
++    }();
++    const int z = slots > 8 ? ((up && g) ? g : stripes) : 1;
++    static const int w = [] {
++      const char* s = std::getenv("GUFO_NV_WAVES");
++      const int v = s ? std::atoi(s) : 1;
++      return v == 2 || v == 4 || v == 8 ? v : 1;
++    }();
++    if (up)
++      nv_short<true,1,paired><<<dim3(128/z,slots,z),128,0,stream>>>(
++          a,b,gs,us,q,ids,out,experts);
++    else
++      nv_short<false,1,paired><<<dim3(1024/z/w,slots,z),32*w,0,stream>>>(
++          a,b,gs,us,q,ids,out,experts);
++  };
++  if (pair && slots >= 16 && slots <= 64)
++    launch(std::true_type{});
++  else
++    launch(std::false_type{});
++  return hipGetLastError() == hipSuccess ? 0 : -3;
++}
++
+ static int prepare_decode_kernels();
++
++// The matrix kernels scatter into token/slot order. Apply the FP32 globals
++// here, before SiLU for gate/up and before the router reduction for down.
++template<bool gated>
++static __global__ void nvfp4_scale_slots(float* out, const float* up,
++    const int32_t* ids, const float* scale, const float* up_scale,
++    int rows, int experts) {
++  // Prefill can exceed the 65535-block limit on grid.y.
++  const int slot = blockIdx.x;
++  const int row = blockIdx.y * blockDim.x + threadIdx.x;
++  if (row >= rows) return;
++  const int i = slot * rows + row;
++  const int id = ids[slot];
++  if (uint32_t(id) >= uint32_t(experts)) {
++    out[i] = 0.0f;
++    return;
++  }
++  const float v = out[i] * scale[id];
++  if constexpr (gated) {
++    out[i] = (v / (1.0f + __expf(-v))) * (up[i] * up_scale[id]);
++  } else {
++    out[i] = v;
++  }
++}
++
++extern "C" int qwen4exp_nvfp4_scale(float* out, const float* up,
++    const int32_t* ids, const float* scale, const float* up_scale,
++    int rows, int slots, int experts, hipStream_t stream) {
++  if (!out || !ids || !scale || bool(up) != bool(up_scale) ||
++      rows <= 0 || slots <= 0 || rows > 65535 * 256 || slots > INT32_MAX / rows) return -1;
++  const dim3 grid(slots, (rows + 255) / 256);
++  if (up)
++    nvfp4_scale_slots<true><<<grid, 256, 0, stream>>>(
++        out, up, ids, scale, up_scale, rows, experts);
++  else
++    nvfp4_scale_slots<false><<<grid, 256, 0, stream>>>(
++        out, up, ids, scale, up_scale, rows, experts);
++  return hipGetLastError() == hipSuccess ? 0 : -3;
++}
++
+ extern "C" int qwen4exp_mmq_init(int device) {
+     if (device < 0) {
+         fprintf(stderr, "qwen4exp_mmq_init: invalid device %d\n", device);
+@@ -363,7 +520,7 @@ static int moe_vector_projection(int weight_type, const void* W,
+   constexpr const char* tag = "qwen4exp_mmq_moe_vec";
+   const auto type = static_cast<ggml_type>(weight_type);
+   if (type != GGML_TYPE_Q4_K && type != GGML_TYPE_Q5_K &&
+-      type != GGML_TYPE_Q5_1 && type != GGML_TYPE_Q6_K &&
++      type != GGML_TYPE_NVFP4 && type != GGML_TYPE_Q5_1 && type != GGML_TYPE_Q6_K &&
+       type != GGML_TYPE_Q8_0) {
+     fprintf(stderr, "%s: unsupported weight type %d\n", tag, weight_type);
+     return -1;
+@@ -791,6 +948,15 @@ extern "C" int qwen4exp_mmq_q4_K_moe_raw(
+                                             nullptr, nullptr);
+ }
+ 
++extern "C" int qwen4exp_mmq_nvfp4_moe_raw(
++        const void * W, const float * X, const int32_t * ids, float * out,
++        int M, int K, int n_tokens, int n_experts, int n_expert_used,
++        hipStream_t stream) {
++    return qwen4exp_mmq_moe_impl<GGML_TYPE_NVFP4>("qwen4exp_mmq_nvfp4_moe_raw", W, X, ids, out, M, K,
++                                            n_tokens, n_experts, n_expert_used, stream,
++                                            nullptr, nullptr);
++}
++
+ extern "C" int qwen4exp_mmq_q5_1_moe_raw(
+         const void * W, const float * X, const int32_t * ids, float * out,
+         int M, int K, int n_tokens, int n_experts, int n_expert_used,
+@@ -891,7 +1057,9 @@ __launch_bounds__(32) __global__ static void qwen4exp_q8_hc_down_kernel(
+             for (int t = 0; t < tokens; ++t) {
+                 int dot = ggml_hip_dp4a(v[j][0], u[j][t][0], 0);
+                 dot = ggml_hip_dp4a(v[j][1], u[j][t][1], dot);
+-                if constexpr (tokens == 1) {
++                // Use the verification FMA chain for the single-row Qwen4
++                // mixer too. Keep the 320 x 10240 model unchanged.
++                if constexpr (tokens == 1 && rows != 256) {
+                     const float scale =
+                         __fmul_rn(__half2float(dw[j]), __half2float(dx[j][t]));
+                     const float product = __fmul_rn(scale, static_cast<float>(dot));
+@@ -1003,6 +1171,9 @@ template void mul_mat_q_case<GGML_TYPE_Q8_0>(
+     ggml_backend_hip_context&, const mmq_args&, hipStream_t);
+ template void mul_mat_q_case<GGML_TYPE_Q4_K>(
+     ggml_backend_hip_context&, const mmq_args&, hipStream_t);
++template void mul_mat_q_case<GGML_TYPE_NVFP4>(
++    ggml_backend_hip_context&, const mmq_args&, hipStream_t);
++
+ template void mul_mat_q_case<GGML_TYPE_Q5_1>(
+     ggml_backend_hip_context&, const mmq_args&, hipStream_t);
+ template void mul_mat_q_case<GGML_TYPE_Q5_K>(
+diff --git a/src/families/qwen/qwen4exp_model/weights.cpp b/src/families/qwen/qwen4exp_model/weights.cpp
+index e5732899c466b5268dfdb253d973a65f874ff035..0a8b87d91e00eff1a95a9bd6505409a98a9c5ada 100644
+--- a/src/families/qwen/qwen4exp_model/weights.cpp
++++ b/src/families/qwen/qwen4exp_model/weights.cpp
+@@ -1,6 +1,7 @@
+ #include "src/families/qwen/qwen4exp_model/weights.hpp"
+ 
+ #include <algorithm>
++#include <cstring>
+ #include <initializer_list>
+ #include <string>
+ #include <utility>
+@@ -28,6 +29,8 @@ struct Format {
+       return {1, 2};
+     case GgmlType::kQ8_0:
+       return {32, 34};
++    case GgmlType::kNVFP4:
++      return {64, 36};
+     case GgmlType::kQ5_1:
+       return {32, 24};
+     case GgmlType::kIQ4_NL:
+@@ -183,7 +186,7 @@ struct Binder {
+                         GgmlType::kBF16, GgmlType::kF16,  GgmlType::kF32};
+     // BF16 routed experts (UD-Q8_K_XL ships them in its MTP block) are
+     // re-encoded as Q8_0 at upload, in any layer.
+-    const auto experts = {GgmlType::kQ4_K, GgmlType::kQ5_K, GgmlType::kQ6_K,
++    const auto experts = {GgmlType::kNVFP4, GgmlType::kQ4_K, GgmlType::kQ5_K, GgmlType::kQ6_K,
+                           GgmlType::kQ5_1, GgmlType::kQ8_0, GgmlType::kBF16};
+ 
+     l.hc_attn = Mixer(p + "hc_attn", c, true);
+@@ -262,15 +265,42 @@ struct Binder {
+     }
+ 
+     l.router = Get(p + "ffn_gate_inp.weight", hidden, c.num_experts, 1,
+-                   {GgmlType::kF32});
++                   {GgmlType::kF32, GgmlType::kBF16});
+     l.ffn_gate_exps = Get(p + "ffn_gate_exps.weight", hidden, c.expert_ff,
+                           c.num_experts, experts);
+     l.ffn_up_exps = Get(p + "ffn_up_exps.weight", hidden, c.expert_ff,
+                         c.num_experts, experts);
+     l.ffn_down_exps = Get(p + "ffn_down_exps.weight", c.expert_ff, hidden,
+                           c.num_experts, experts);
++    if (l.ffn_gate_exps.type == GgmlType::kNVFP4 ||
++        l.ffn_up_exps.type == GgmlType::kNVFP4 ||
++        l.ffn_down_exps.type == GgmlType::kNVFP4) {
++      auto scale = [&](const TensorRef& weight, const char* projection) {
++        const auto name = p + "ffn_" + projection + "_exps.scale";
++        if (weight.type != GgmlType::kNVFP4) {
++          Fail("mixed NVFP4 experts at " + name);
++          return TensorRef{};
++        }
++        auto t = Get(name, c.num_experts, 1, 1, {GgmlType::kF32});
++        if (!t.empty()) {
++          // Inspect IEEE bits even in fast-math builds.
++          for (std::size_t i = 0; i < c.num_experts; ++i) {
++            std::uint32_t bits;
++            std::memcpy(&bits, static_cast<const char*>(t.data) + i * 4, 4);
++            if (!bits || bits >= 0x7f800000u) {
++              Fail("invalid expert scale in " + name);
++              break;
++            }
++          }
++        }
++        return t;
++      };
++      l.gate_scale = scale(l.ffn_gate_exps, "gate");
++      l.up_scale = scale(l.ffn_up_exps, "up");
++      l.down_scale = scale(l.ffn_down_exps, "down");
++    }
+     l.shexp_gate_inp =
+-        Get(p + "ffn_gate_inp_shexp.weight", hidden, 1, 1, {GgmlType::kF32});
++        Get(p + "ffn_gate_inp_shexp.weight", hidden, 1, 1, {l.router.type});
+     l.shexp_gate =
+         Get(p + "ffn_gate_shexp.weight", hidden, c.shared_expert_ff, 1, dense);
+     l.shexp_up =
+diff --git a/src/families/qwen/qwen4exp_model/weights.hpp b/src/families/qwen/qwen4exp_model/weights.hpp
+index 559e19f2f50fd7a3c6739d322c632e4a00bc1cf0..12d6f9a61836ceebbcf22d4d85f91375841082e2 100644
+--- a/src/families/qwen/qwen4exp_model/weights.hpp
++++ b/src/families/qwen/qwen4exp_model/weights.hpp
+@@ -124,6 +124,7 @@ struct LayerWeights {
+ 
+   // Mixture of experts.
+   TensorRef router;          ///< [hidden -> num_experts] F32
++  TensorRef gate_scale, up_scale, down_scale;
+   TensorRef ffn_gate_exps;   ///< [hidden -> expert_ff] x experts
+   TensorRef ffn_up_exps;     ///< [hidden -> expert_ff] x experts
+   TensorRef ffn_down_exps;   ///< [expert_ff -> hidden] x experts
+diff --git a/src/formats/gguf/cpp/gguf_reader.cpp b/src/formats/gguf/cpp/gguf_reader.cpp
+index 04b0845240c761a8beef00b13f85621e35dcd2a8..ab8063a233eea6dc6973415ecebb6460891f025e 100644
+--- a/src/formats/gguf/cpp/gguf_reader.cpp
++++ b/src/formats/gguf/cpp/gguf_reader.cpp
+@@ -678,6 +678,7 @@ std::size_t QuantizedRowBytes(GgmlType type, std::size_t elements) noexcept {
+     case GgmlType::kQ5_1:
+       block_bytes = 24;
+       break;
++    case GgmlType::kNVFP4:
+     case GgmlType::kQ8_1:
+       block_bytes = 36;
+       break;
+diff --git a/src/formats/gguf/cpp/gguf_reader.hpp b/src/formats/gguf/cpp/gguf_reader.hpp
+index fc10eeaf4de243e4f3bc7951444f16028c961485..03ce65c03bd7fb0c34ba6f34246486ef942f2742 100644
+--- a/src/formats/gguf/cpp/gguf_reader.hpp
++++ b/src/formats/gguf/cpp/gguf_reader.hpp
+@@ -48,6 +48,7 @@ enum class GgmlType : std::uint16_t {
+   kBF16 = 30,
+   /// OCP MXFP4: 32 E2M1 values sharing one E8M0 scale (17 bytes).
+   kMXFP4 = 39,
++  kNVFP4 = 40,
+ };
+ 
+ [[nodiscard]] constexpr std::string_view ToString(GgmlType type) noexcept {
+@@ -104,6 +105,8 @@ enum class GgmlType : std::uint16_t {
+       return "BF16";
+     case GgmlType::kMXFP4:
+       return "MXFP4";
++    case GgmlType::kNVFP4:
++      return "NVFP4";
+   }
+   return "UNKNOWN";
+ }
+@@ -122,6 +125,8 @@ enum class GgmlType : std::uint16_t {
+     case GgmlType::kIQ4_NL:
+     case GgmlType::kMXFP4:
+       return 32;
++    case GgmlType::kNVFP4:
++      return 64;
+     case GgmlType::kQ2_K:
+     case GgmlType::kIQ2_XXS:
+     case GgmlType::kIQ2_XS:
+diff --git a/src/models/qwen4_35b_a3b/probe.cpp b/src/models/qwen4_35b_a3b/probe.cpp
+index 40ab71bdb6de0c029e817abec32c7d3858e55905..70c1767817dbb35f91504ea7bb73d3aea1ba0cd7 100644
+--- a/src/models/qwen4_35b_a3b/probe.cpp
++++ b/src/models/qwen4_35b_a3b/probe.cpp
+@@ -30,7 +30,8 @@ bool ProbeQwen4Gguf(const core::GgufReader& reader) {
+   const auto trunk_layers = *block_count - nextn_layers;
+   // Check only canonical weights bound by ModelWeights::Bind. Appended MTP
+   // layers and unrelated tensors are not loaded as part of the trunk.
+-  static constexpr std::array<core::GgmlType, 5> kExpertFormats = {
++  static constexpr std::array<core::GgmlType, 6> kExpertFormats = {
++      core::GgmlType::kNVFP4,
+       core::GgmlType::kQ4_K, core::GgmlType::kQ5_K, core::GgmlType::kQ6_K,
+       core::GgmlType::kQ5_1, core::GgmlType::kQ8_0};
+   for (const auto& tensor : reader.GetTensors()) {

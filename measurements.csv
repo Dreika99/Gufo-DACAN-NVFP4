@@ -1,0 +1,65 @@
+mode,suite,index,category,completion_tokens,wall_seconds,finish,drafted,accepted
+DFlash2 Q4_K_M,mix,4,code,384,1.858173,length,370,307
+DFlash2 Q4_K_M,mix,5,code,384,2.297906,length,393,279
+DFlash2 Q4_K_M,mix,6,json,384,1.671523,length,365,318
+DFlash2 Q4_K_M,mix,7,json,384,1.597992,length,354,320
+DFlash2 Q4_K_M,mix,8,math,384,1.953969,length,392,303
+DFlash2 Q4_K_M,mix,9,math,384,1.70826,length,372,316
+DFlash2 Q4_K_M,mix,10,sql,384,1.968588,length,355,299
+DFlash2 Q4_K_M,mix,11,sql,384,2.434583,length,402,272
+DFlash2 Q4_K_M,mix,12,prose,384,3.693544,length,359,186
+DFlash2 Q4_K_M,mix,13,prose,384,2.838479,length,423,249
+DFlash2 Q4_K_M,mix,14,ru,384,4.177089,length,517,172
+DFlash2 Q4_K_M,mix,15,ru,384,3.990902,length,483,180
+DFlash2 Q4_K_M,think,16,code,1734,9.46919,stop,1648,1301
+DFlash2 Q4_K_M,think,17,code,2048,12.868248,length,2070,1428
+DFlash2 Q4_K_M,think,18,json,1788,8.360378,stop,1693,1428
+DFlash2 Q4_K_M,think,19,math,1315,6.341055,stop,1246,1033
+DFlash2 Q4_K_M,think,20,sql,1463,8.151645,stop,1395,1087
+DFlash2 Q4_K_M,think,21,prose,1659,14.205618,stop,1642,912
+DFlash2 Q4_K_M,think,22,ru,1908,19.064114,stop,2229,914
+DFlash2 Q4_K_M,think,23,ru,1736,15.929706,stop,1965,915
+MTP Q8_0,mix,4,code,384,2.774729,length,309,246
+MTP Q8_0,mix,5,code,384,2.958502,length,306,231
+MTP Q8_0,mix,6,json,384,2.688978,length,340,257
+MTP Q8_0,mix,7,json,384,2.568373,length,335,261
+MTP Q8_0,mix,8,math,384,2.97505,length,305,231
+MTP Q8_0,mix,9,math,384,2.938488,length,336,237
+MTP Q8_0,mix,10,sql,384,2.932942,length,300,234
+MTP Q8_0,mix,11,sql,384,3.204955,length,289,212
+MTP Q8_0,mix,12,prose,384,3.799684,length,268,170
+MTP Q8_0,mix,13,prose,384,3.443504,length,281,197
+MTP Q8_0,mix,14,ru,384,3.635606,length,270,178
+MTP Q8_0,mix,15,ru,384,3.467367,length,286,191
+MTP Q8_0,think,16,code,1734,12.528224,stop,1446,1093
+MTP Q8_0,think,17,code,2048,16.008165,length,1669,1190
+MTP Q8_0,think,18,json,1788,11.865529,stop,1634,1224
+MTP Q8_0,think,19,math,1315,9.927867,stop,1107,799
+MTP Q8_0,think,20,sql,1463,11.041494,stop,1163,883
+MTP Q8_0,think,21,prose,1659,15.016665,stop,1164,803
+MTP Q8_0,think,22,ru,1908,17.840789,stop,1365,889
+MTP Q8_0,think,23,ru,1736,15.475571,stop,1280,865
+Direct,mix,4,code,384,5.164639,length,0,0
+Direct,mix,5,code,384,5.170734,length,0,0
+Direct,mix,6,json,384,5.169962,length,0,0
+Direct,mix,7,json,384,5.173334,length,0,0
+Direct,mix,8,math,384,5.182684,length,0,0
+Direct,mix,9,math,384,5.178823,length,0,0
+Direct,mix,10,sql,384,5.181508,length,0,0
+Direct,mix,11,sql,384,5.179288,length,0,0
+Direct,mix,12,prose,384,5.185102,length,0,0
+Direct,mix,13,prose,384,5.183171,length,0,0
+Direct,mix,14,ru,384,5.190848,length,0,0
+Direct,mix,15,ru,384,5.18538,length,0,0
+DFlash2 Q6_K,mix,4,code,384,1.826365,length,363,310
+DFlash2 Q6_K,mix,5,code,384,2.293473,length,371,279
+DFlash2 Q6_K,mix,6,json,384,1.710569,length,376,318
+DFlash2 Q6_K,mix,7,json,384,1.619383,length,356,320
+DFlash2 Q6_K,mix,8,math,384,2.00673,length,393,301
+DFlash2 Q6_K,mix,9,math,384,1.710256,length,370,317
+DFlash2 Q6_K,mix,10,sql,384,2.076723,length,382,296
+DFlash2 Q6_K,mix,11,sql,384,2.517306,length,433,272
+DFlash2 Q6_K,mix,12,prose,384,3.84945,length,361,180
+DFlash2 Q6_K,mix,13,prose,384,2.874617,length,414,248
+DFlash2 Q6_K,mix,14,ru,384,4.293307,length,498,167
+DFlash2 Q6_K,mix,15,ru,384,4.044633,length,428,175

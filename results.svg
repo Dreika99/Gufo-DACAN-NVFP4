@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000" role="img" aria-labelledby="title desc">
+<title id="title">DACAN on AMD Strix Halo, Gufo 0.45.0 community patch</title>
+<desc id="desc">Mixed prompts reach 152.63 tokens per second with DFlash2, compared with 74.15 direct. MTP leads on the two Russian prompts in each set.</desc>
+<defs><linearGradient id="bg" x2="1" y2="1"><stop stop-color="#10283a"/><stop offset="1" stop-color="#081222"/></linearGradient>
+<linearGradient id="mint"><stop stop-color="#2ab9a4"/><stop offset="1" stop-color="#85ffcc"/></linearGradient>
+<g id="star" fill="#ffdb8d"><path d="M0 -12Q1 -1 10 0Q1 1 0 12Q-1 1 -10 0Q-1 -1 0 -12"/></g></defs>
+<rect width="1600" height="1000" fill="url(#bg)"/>
+<g font-family="Arial, Helvetica, sans-serif" fill="#f3f8ff">
+<use href="#star" transform="translate(89 65) scale(1.3)"/>
+<use href="#star" transform="translate(110 50) scale(0.6)"/>
+<use href="#star" transform="translate(1488 145) scale(1.5)"/>
+<use href="#star" transform="translate(1430 105) scale(0.7)"/>
+<use href="#star" transform="translate(1532 77) scale(0.6)"/>
+<use href="#star" transform="translate(1310 148) scale(0.5)"/>
+<text x="133" y="73" text-anchor="start" font-weight="700" font-size="22" fill="#ffcf80" letter-spacing="3">NEW YEAR  2027     /     COMMUNITY PATCH</text>
+<text x="1524" y="73" text-anchor="end" font-weight="700" font-size="24" fill="#79f5c5" >GUFO  0.45.0</text>
+<text x="72" y="159" text-anchor="start" font-weight="700" font-size="74" fill="#ffffff" >DACAN on Strix Halo</text>
+<text x="76" y="208" text-anchor="start" font-weight="400" font-size="26" fill="#a9bed3" >Qwen4 35B-A3B   /   NVFP4 experts + Q8_0   /   Ryzen AI Max+ PRO 495 • Radeon 8065S • 128 GB</text>
+<rect x="70" y="251" width="1460" height="384" rx="23" fill="#142d42"/>
+<text x="108" y="303" text-anchor="start" font-weight="700" font-size="33" fill="#ffffff" >Mixed workload</text>
+<text x="108" y="341" text-anchor="start" font-weight="400" font-size="23" fill="#a9bed3" >12 requests  /  reasoning off  /  384 tokens each</text>
+<text x="1482" y="303" text-anchor="end" font-weight="700" font-size="35" fill="#79f5c5" >2.06× direct</text>
+<text x="1482" y="341" text-anchor="end" font-weight="400" font-size="22" fill="#a9bed3" >end-to-end tokens/s</text>
+<text x="108" y="406" text-anchor="start" font-weight="700" font-size="25" fill="#79f5c5" >DFlash2   Q4_K_M</text>
+<rect x="370" y="381" width="960" height="31" rx="7" fill="#0c2032"/>
+<rect x="370" y="381" width="915.77" height="31" rx="7" fill="url(#mint)"/>
+<text x="1480" y="407" text-anchor="end" font-weight="700" font-size="32" fill="#79f5c5" >152.63</text>
+<text x="108" y="467" text-anchor="start" font-weight="700" font-size="25" fill="#68b7dc" >DFlash2   Q6_K</text>
+<rect x="370" y="442" width="960" height="31" rx="7" fill="#0c2032"/>
+<rect x="370" y="442" width="897.0" height="31" rx="7" fill="#68b7dc"/>
+<text x="1480" y="468" text-anchor="end" font-weight="700" font-size="32" fill="#68b7dc" >149.50</text>
+<text x="108" y="528" text-anchor="start" font-weight="700" font-size="25" fill="#ffcf80" >MTP   Q8_0</text>
+<rect x="370" y="503" width="960" height="31" rx="7" fill="#0c2032"/>
+<rect x="370" y="503" width="739.49" height="31" rx="7" fill="#ffcf80"/>
+<text x="1480" y="529" text-anchor="end" font-weight="700" font-size="32" fill="#ffcf80" >123.25</text>
+<text x="108" y="589" text-anchor="start" font-weight="700" font-size="25" fill="#93a8bf" >Direct</text>
+<rect x="370" y="564" width="960" height="31" rx="7" fill="#0c2032"/>
+<rect x="370" y="564" width="444.89" height="31" rx="7" fill="#93a8bf"/>
+<text x="1480" y="590" text-anchor="end" font-weight="700" font-size="32" fill="#93a8bf" >74.15</text>
+<rect x="70" y="660" width="474" height="211" rx="20" fill="#142d42"/>
+<text x="96" y="706" text-anchor="start" font-weight="700" font-size="27" fill="#ffffff" >Mixed  /  high</text>
+<text x="515" y="706" text-anchor="end" font-weight="400" font-size="21" fill="#a9bed3" >n = 8</text>
+<text x="96" y="760" text-anchor="start" font-weight="700" font-size="21" fill="#79f5c5" >DFlash2 Q4</text>
+<rect x="230" y="742" width="183" height="17" rx="7" fill="#0c2032"/>
+<rect x="230" y="742" width="165.41" height="17" rx="7" fill="#79f5c5"/>
+<text x="518" y="760" text-anchor="end" font-weight="700" font-size="24" fill="#79f5c5" >144.62</text>
+<text x="96" y="819" text-anchor="start" font-weight="700" font-size="21" fill="#ffcf80" >MTP Q8</text>
+<rect x="230" y="801" width="183" height="17" rx="7" fill="#0c2032"/>
+<rect x="230" y="801" width="142.32" height="17" rx="7" fill="#ffcf80"/>
+<text x="518" y="819" text-anchor="end" font-weight="700" font-size="24" fill="#ffcf80" >124.43</text>
+<rect x="563" y="660" width="474" height="211" rx="20" fill="#142d42"/>
+<text x="589" y="706" text-anchor="start" font-weight="700" font-size="27" fill="#ffffff" >Russian  /  off</text>
+<text x="1008" y="706" text-anchor="end" font-weight="400" font-size="21" fill="#a9bed3" >n = 2</text>
+<text x="589" y="760" text-anchor="start" font-weight="700" font-size="21" fill="#79f5c5" >DFlash2 Q4</text>
+<rect x="723" y="742" width="183" height="17" rx="7" fill="#0c2032"/>
+<rect x="723" y="742" width="107.54" height="17" rx="7" fill="#79f5c5"/>
+<text x="1011" y="760" text-anchor="end" font-weight="700" font-size="24" fill="#79f5c5" >94.03</text>
+<text x="589" y="819" text-anchor="start" font-weight="700" font-size="21" fill="#ffcf80" >MTP Q8</text>
+<rect x="723" y="801" width="183" height="17" rx="7" fill="#0c2032"/>
+<rect x="723" y="801" width="123.67" height="17" rx="7" fill="#ffcf80"/>
+<text x="1011" y="819" text-anchor="end" font-weight="700" font-size="24" fill="#ffcf80" >108.12</text>
+<rect x="1056" y="660" width="474" height="211" rx="20" fill="#142d42"/>
+<text x="1082" y="706" text-anchor="start" font-weight="700" font-size="27" fill="#ffffff" >Russian  /  high</text>
+<text x="1501" y="706" text-anchor="end" font-weight="400" font-size="21" fill="#a9bed3" >n = 2</text>
+<text x="1082" y="760" text-anchor="start" font-weight="700" font-size="21" fill="#79f5c5" >DFlash2 Q4</text>
+<rect x="1216" y="742" width="183" height="17" rx="7" fill="#0c2032"/>
+<rect x="1216" y="742" width="119.1" height="17" rx="7" fill="#79f5c5"/>
+<text x="1504" y="760" text-anchor="end" font-weight="700" font-size="24" fill="#79f5c5" >104.13</text>
+<text x="1082" y="819" text-anchor="start" font-weight="700" font-size="21" fill="#ffcf80" >MTP Q8</text>
+<rect x="1216" y="801" width="183" height="17" rx="7" fill="#0c2032"/>
+<rect x="1216" y="801" width="125.1" height="17" rx="7" fill="#ffcf80"/>
+<text x="1504" y="819" text-anchor="end" font-weight="700" font-size="24" fill="#ffcf80" >109.38</text>
+<text x="75" y="922" text-anchor="start" font-weight="400" font-size="24" fill="#a9bed3" >Sequential API calls  •  completion tokens / total wall time  •  Russian rows are subsets  •  single runs</text>
+<text x="75" y="963" text-anchor="start" font-weight="600" font-size="21" fill="#79f5c5" >Dreika   /   Independent measurements on patched Gufo   /   Thanks to u/fedeizzo and the Gufo team</text>
+</g></svg>
