@@ -6,23 +6,35 @@ When [u/fedeizzo shared the Gufo team’s Christmas release](https://www.reddit.
 
 **152.63 output tokens/s** across 12 mixed prompts with DFlash2 Q4_K_M. On a separate 1,572-token input, the same setup reached **3,689.4 prefill tokens/s**. MTP took the lead on the two Russian generation prompts in each set.
 
-![DACAN with DFlash2 reached 152.63 output tokens/s and 3,689.4 prefill tokens/s. The earlier Swift Q8_0 run reached 111.97 and 3,994.8 respectively.](results.svg)
+![Original t12 drafter results and matched t12 comparison. DACAN 152.58 vs Swift Q8_0 117.73 output tokens/s.](results.svg)
 
 [Get the patch](gufo-dacan.patch) · [Inspect the measurements](measurements.csv) · [Upstream release](https://github.com/gufo-org/gufo/releases/tag/v0.45.0) · [Gufo benchmarks](https://gufo.blog/benchmarks)
 
 ## DACAN vs Swift Q8_0
 
-On the 12 mixed prompts, DACAN t12 generated **4,608 tokens in 30.19 s**. Swift Q8_0 took **41.16 s** in the first run and **39.68 s** in the repeat. Swift processed the 1,572-token input faster. Both Swift runs missed the final-number question on that control. DACAN answered it correctly. This single check says little about general quality.
+**Same t12 binary, same DFlash2 Q4_K_M, same prompts.** We reran both models on one Strix Halo machine, Swift first, then DACAN in a fresh process. For 4,608 output tokens across 12 mixed prompts, DACAN took **30.20 s** and Swift took **39.14 s**. That gives DACAN **29.6% higher throughput** on this run.
 
-| Model / build | Mixed output tok/s | High output tok/s | Russian off / high | Prefill tok/s at 1,572 | First token, ms |
+| Model on t12 | Mixed output tok/s | High output tok/s | Russian off / high | Prefill tok/s at 1,572 | First token, ms |
 |:--|--:|--:|--:|--:|--:|
-| DACAN / t12 | 152.63 | 144.62 | 94.03 / 104.13 | 3,689.4 | 429.5 |
-| DACAN / nv4 | 143.64 | 142.43 | 92.67 / 103.19 | 2,328.7 | 678.3 |
-| Swift Q8_0 / nv4 | 111.97 | 123.33 | 67.70 / 88.12 | 3,994.8 | 396.8 |
+| DACAN | 152.58 | 144.58 | 93.96 / 104.08 | 3,694.8 | 428.8 |
+| Swift Q8_0 | 117.73 | 121.26 | 77.68 / 85.56 | 3,993.7 | 396.9 |
 
-Same Strix Halo machine, prompt sets, 262,144 context and DFlash2 Q4_K_M. The [earlier measurements](reference.csv) used our initial Gufo 0.45.0 build (nv4) for both models. The published patch is t12. Swift Q8_0 was measured on nv4 only. **+36.3%** mixed throughput for t12 versus the first Swift run therefore includes both model and build differences. On nv4 alone the gap was **+28.3%**. The reverse-order repeat on nv4 gave 143.64 vs 116.12 output tok/s and 2,328.3 vs 3,973.9 prefill tok/s. High reasoning was run once.
+On high reasoning DACAN produced 13,651 tokens in 94.42 s and Swift produced 11,092 in 91.48 s. Different output lengths affect completion time. Swift missed the last-number check on the repeated 1,572-token input while DACAN passed. One check cannot establish general quality.
 
-On high reasoning the answers differed in length. DACAN t12 generated 13,651 tokens in 94.39 s, while Swift generated 11,199 in 90.80 s. Swift finished that set sooner despite its lower token rate.
+### How prefill scales
+
+Median server timings across three different random digit sequences per length, same inputs on both models. Each request used high reasoning with a one-token output limit. All input tokens were uncached. These synthetic probes measure processing speed only.
+
+| Input tokens | DACAN tok/s | Swift Q8_0 tok/s | DACAN vs Swift | DACAN first token | Swift first token |
+|--:|--:|--:|--:|--:|--:|
+| 411 | 2,815.7 | 2,490.0 | +13.1% | 149.7 ms | 168.1 ms |
+| 1,563 | 3,666.7 | 3,914.3 | -6.3% | 429.5 ms | 402.3 ms |
+| 4,123 | 3,831.0 | 4,305.9 | -11.0% | 1,079.0 ms | 960.3 ms |
+| 8,219 | 3,852.3 | 4,364.1 | -11.7% | 2,136.6 ms | 1,886.0 ms |
+
+Run `python3 compare.py` with Python 3.10+ to recompute the [matched results](matched.csv). Both runs used context 262,144, one client, temperature 0, top_k 1 and the environment below. For each model the first four rows are controls, followed by 12 mixed, eight high and 12 prefill probes. The three sweeps use Python's `random.Random(10000 * repeat + size)`, repeat 0–2, sizes 384, 1536, 4096 and 8192 in order. Join `size // 2` draws of `randrange(10)` with spaces and append ` Return just the last digit.` including the leading space. Lengths above include the chat template.
+
+The [older nv4 results](reference.csv) are historical. The drafter comparison and Hermes measurements below come from the original t12 campaign. Small differences between runs are expected.
 
 ## What’s in the patch
 

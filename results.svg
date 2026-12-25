@@ -1,10 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1690" viewBox="0 0 1600 1690" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1880" viewBox="0 0 1600 1880" role="img" aria-labelledby="title desc">
 <title id="title">DACAN on AMD Strix Halo, Gufo 0.45.0 community patch</title>
 <desc id="desc">DFlash2 reaches 152.63 output tokens/s on mixed prompts. Prefill reaches 3,689.4 input tokens/s on the 1,572-token control and 3,580.3 to 3,681.0 on two uncached Hermes requests.</desc>
 <defs><linearGradient id="bg" x2="1" y2="1"><stop stop-color="#10283a"/><stop offset="1" stop-color="#081222"/></linearGradient>
 <linearGradient id="mint"><stop stop-color="#2ab9a4"/><stop offset="1" stop-color="#85ffcc"/></linearGradient>
 <g id="star" fill="#ffdb8d"><path d="M0 -12Q1 -1 10 0Q1 1 0 12Q-1 1 -10 0Q-1 -1 0 -12"/></g></defs>
-<rect width="1600" height="1690" fill="url(#bg)"/>
+<rect width="1600" height="1880" fill="url(#bg)"/>
 <g font-family="Arial, Helvetica, sans-serif" fill="#f3f8ff">
 <use href="#star" transform="translate(89 65) scale(1.3)"/>
 <use href="#star" transform="translate(110 50) scale(0.6)"/>
@@ -17,7 +17,7 @@
 <text x="72" y="159" text-anchor="start" font-weight="700" font-size="74" fill="#ffffff" >DACAN on Strix Halo</text>
 <text x="76" y="208" text-anchor="start" font-weight="400" font-size="26" fill="#a9bed3" >Qwen4 35B-A3B   /   NVFP4 experts + Q8_0   /   Ryzen AI Max+ PRO 495 • Radeon 8065S • 128 GB</text>
 <rect x="70" y="251" width="1460" height="384" rx="23" fill="#142d42"/>
-<text x="108" y="303" text-anchor="start" font-weight="700" font-size="33" fill="#ffffff" >Generation  /  mixed workload</text>
+<text x="108" y="303" text-anchor="start" font-weight="700" font-size="33" fill="#ffffff" >Generation  /  original t12 run</text>
 <text x="108" y="341" text-anchor="start" font-weight="400" font-size="23" fill="#a9bed3" >12 requests  /  reasoning off  /  384 tokens each</text>
 <text x="1482" y="303" text-anchor="end" font-weight="700" font-size="35" fill="#79f5c5" >2.06× direct</text>
 <text x="1482" y="341" text-anchor="end" font-weight="400" font-size="22" fill="#a9bed3" >end-to-end tokens/s</text>
@@ -107,34 +107,52 @@
 <text x="1086" y="1150" text-anchor="start" font-weight="700" font-size="25" fill="#a9bed3" >2</text>
 <text x="1195" y="1150" text-anchor="start" font-weight="700" font-size="27" fill="#79f5c5" >3,580.3</text>
 <text x="1380" y="1150" text-anchor="start" font-weight="700" font-size="24" fill="#ffffff" >945.1 ms</text>
-<rect x="70" y="1229" width="1460" height="334" rx="20" fill="#142d42"/>
+<rect x="70" y="1229" width="1460" height="520" rx="20" fill="#142d42"/>
 <text x="104" y="1277" text-anchor="start" font-weight="700" font-size="33" fill="#ffffff" >DACAN vs Swift Q8_0</text>
-<text x="1496" y="1277" text-anchor="end" font-weight="400" font-size="23" fill="#a9bed3" >Same APU and prompts   /   DFlash2 Q4_K_M</text>
-<text x="104" y="1328" text-anchor="start" font-weight="400" font-size="22" fill="#a9bed3" >Model  /  build</text>
+<text x="1496" y="1277" text-anchor="end" font-weight="400" font-size="23" fill="#a9bed3" >Matched t12 runs   /   DFlash2 Q4_K_M   /   Same APU and prompts</text>
+<text x="104" y="1328" text-anchor="start" font-weight="400" font-size="22" fill="#a9bed3" >Model</text>
 <text x="482" y="1328" text-anchor="start" font-weight="400" font-size="22" fill="#a9bed3" >Mixed output tok/s</text>
-<text x="1010" y="1328" text-anchor="start" font-weight="400" font-size="22" fill="#a9bed3" >Prefill tok/s  ·  1,572 tokens</text>
-<text x="104" y="1372" text-anchor="start" font-weight="700" font-size="25" fill="#79f5c5" >DACAN  /  t12</text>
+<text x="1010" y="1328" text-anchor="start" font-weight="400" font-size="22" fill="#a9bed3" >High output tok/s</text>
+<text x="104" y="1372" text-anchor="start" font-weight="700" font-size="25" fill="#79f5c5" >DACAN</text>
 <rect x="482" y="1352" width="344" height="21" rx="7" fill="#0c2032"/>
-<rect x="482" y="1352" width="328.15" height="21" rx="7" fill="#79f5c5"/>
-<text x="954" y="1372" text-anchor="end" font-weight="700" font-size="26" fill="#79f5c5" >152.63</text>
+<rect x="482" y="1352" width="318.1" height="21" rx="7" fill="#79f5c5"/>
+<text x="954" y="1372" text-anchor="end" font-weight="700" font-size="26" fill="#79f5c5" >152.58</text>
 <rect x="1010" y="1352" width="344" height="21" rx="7" fill="#0c2032"/>
-<rect x="1010" y="1352" width="309.55" height="21" rx="7" fill="#79f5c5"/>
-<text x="1482" y="1372" text-anchor="end" font-weight="700" font-size="26" fill="#79f5c5" >3,689.4</text>
-<text x="104" y="1421" text-anchor="start" font-weight="700" font-size="25" fill="#68b7dc" >DACAN  /  nv4</text>
+<rect x="1010" y="1352" width="301.42" height="21" rx="7" fill="#79f5c5"/>
+<text x="1482" y="1372" text-anchor="end" font-weight="700" font-size="26" fill="#79f5c5" >144.58</text>
+<text x="104" y="1421" text-anchor="start" font-weight="700" font-size="25" fill="#ffcf80" >Swift Q8_0</text>
 <rect x="482" y="1401" width="344" height="21" rx="7" fill="#0c2032"/>
-<rect x="482" y="1401" width="308.83" height="21" rx="7" fill="#68b7dc"/>
-<text x="954" y="1421" text-anchor="end" font-weight="700" font-size="26" fill="#68b7dc" >143.64</text>
+<rect x="482" y="1401" width="245.45" height="21" rx="7" fill="#ffcf80"/>
+<text x="954" y="1421" text-anchor="end" font-weight="700" font-size="26" fill="#ffcf80" >117.73</text>
 <rect x="1010" y="1401" width="344" height="21" rx="7" fill="#0c2032"/>
-<rect x="1010" y="1401" width="195.38" height="21" rx="7" fill="#68b7dc"/>
-<text x="1482" y="1421" text-anchor="end" font-weight="700" font-size="26" fill="#68b7dc" >2,328.7</text>
-<text x="104" y="1470" text-anchor="start" font-weight="700" font-size="25" fill="#ffcf80" >Swift Q8_0  /  nv4</text>
-<rect x="482" y="1450" width="344" height="21" rx="7" fill="#0c2032"/>
-<rect x="482" y="1450" width="240.73" height="21" rx="7" fill="#ffcf80"/>
-<text x="954" y="1470" text-anchor="end" font-weight="700" font-size="26" fill="#ffcf80" >111.97</text>
-<rect x="1010" y="1450" width="344" height="21" rx="7" fill="#0c2032"/>
-<rect x="1010" y="1450" width="335.17" height="21" rx="7" fill="#ffcf80"/>
-<text x="1482" y="1470" text-anchor="end" font-weight="700" font-size="26" fill="#ffcf80" >3,994.8</text>
-<text x="104" y="1533" text-anchor="start" font-weight="400" font-size="22" fill="#a9bed3" >Historical comparison  •  nv4 is the earlier build  •  Swift missed the control answer  •  First runs shown</text>
-<text x="75" y="1611" text-anchor="start" font-weight="400" font-size="24" fill="#a9bed3" >Generation uses total API time  •  Prefill uses server timings  •  Russian rows are subsets  •  Single client</text>
-<text x="75" y="1653" text-anchor="start" font-weight="600" font-size="21" fill="#79f5c5" >Dreika   /   Independent measurements on patched Gufo   /   Thanks to u/fedeizzo and the Gufo team</text>
+<rect x="1010" y="1401" width="252.8" height="21" rx="7" fill="#ffcf80"/>
+<text x="1482" y="1421" text-anchor="end" font-weight="700" font-size="26" fill="#ffcf80" >121.26</text>
+<text x="104" y="1488" text-anchor="start" font-weight="700" font-size="27" fill="#ffffff" >Uncached prefill</text>
+<text x="1496" y="1488" text-anchor="end" font-weight="400" font-size="22" fill="#a9bed3" >Median input tok/s   /   3 digit sequences per length</text>
+<rect x="104" y="1516" width="330" height="186" rx="14" fill="#0c2032"/>
+<text x="122" y="1557" text-anchor="start" font-weight="700" font-size="24" fill="#a9bed3" >411 tokens</text>
+<text x="122" y="1613" text-anchor="start" font-weight="400" font-size="22" fill="#79f5c5" >DACAN</text>
+<text x="412" y="1613" text-anchor="end" font-weight="700" font-size="28" fill="#79f5c5" >2,815.7</text>
+<text x="122" y="1665" text-anchor="start" font-weight="400" font-size="22" fill="#ffcf80" >Swift Q8</text>
+<text x="412" y="1665" text-anchor="end" font-weight="700" font-size="28" fill="#ffcf80" >2,490.0</text>
+<rect x="456" y="1516" width="330" height="186" rx="14" fill="#0c2032"/>
+<text x="474" y="1557" text-anchor="start" font-weight="700" font-size="24" fill="#a9bed3" >1,563 tokens</text>
+<text x="474" y="1613" text-anchor="start" font-weight="400" font-size="22" fill="#79f5c5" >DACAN</text>
+<text x="764" y="1613" text-anchor="end" font-weight="700" font-size="28" fill="#79f5c5" >3,666.7</text>
+<text x="474" y="1665" text-anchor="start" font-weight="400" font-size="22" fill="#ffcf80" >Swift Q8</text>
+<text x="764" y="1665" text-anchor="end" font-weight="700" font-size="28" fill="#ffcf80" >3,914.3</text>
+<rect x="808" y="1516" width="330" height="186" rx="14" fill="#0c2032"/>
+<text x="826" y="1557" text-anchor="start" font-weight="700" font-size="24" fill="#a9bed3" >4,123 tokens</text>
+<text x="826" y="1613" text-anchor="start" font-weight="400" font-size="22" fill="#79f5c5" >DACAN</text>
+<text x="1116" y="1613" text-anchor="end" font-weight="700" font-size="28" fill="#79f5c5" >3,831.0</text>
+<text x="826" y="1665" text-anchor="start" font-weight="400" font-size="22" fill="#ffcf80" >Swift Q8</text>
+<text x="1116" y="1665" text-anchor="end" font-weight="700" font-size="28" fill="#ffcf80" >4,305.9</text>
+<rect x="1160" y="1516" width="330" height="186" rx="14" fill="#0c2032"/>
+<text x="1178" y="1557" text-anchor="start" font-weight="700" font-size="24" fill="#a9bed3" >8,219 tokens</text>
+<text x="1178" y="1613" text-anchor="start" font-weight="400" font-size="22" fill="#79f5c5" >DACAN</text>
+<text x="1468" y="1613" text-anchor="end" font-weight="700" font-size="28" fill="#79f5c5" >3,852.3</text>
+<text x="1178" y="1665" text-anchor="start" font-weight="400" font-size="22" fill="#ffcf80" >Swift Q8</text>
+<text x="1468" y="1665" text-anchor="end" font-weight="700" font-size="28" fill="#ffcf80" >4,364.1</text>
+<text x="75" y="1800" text-anchor="start" font-weight="400" font-size="24" fill="#a9bed3" >Output uses total API time  •  Prefill uses server timings  •  Same build, separate runs  •  One client</text>
+<text x="75" y="1843" text-anchor="start" font-weight="600" font-size="21" fill="#79f5c5" >Dreika   /   Independent measurements on patched Gufo   /   Thanks to u/fedeizzo and the Gufo team</text>
 </g></svg>
