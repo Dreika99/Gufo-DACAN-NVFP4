@@ -4,11 +4,25 @@
 
 When [u/fedeizzo shared the Gufo team’s Christmas release](https://www.reddit.com/r/StrixHalo/comments/1yswxq9/a_christmas_gift_from_the_gufos_team_a_new_big/), we had one question. Could the same APU run a Qwen4 model with NVFP4 experts and still get past 150 tokens/s?
 
-**152.63 tokens/s** across 12 mixed prompts with DFlash2. The surprise came in Russian. On the two Russian prompts in each set, MTP took the lead.
+**152.63 output tokens/s** across 12 mixed prompts with DFlash2 Q4_K_M. On a separate 1,572-token input, the same setup reached **3,689.4 prefill tokens/s**. MTP took the lead on the two Russian generation prompts in each set.
 
-![Throughput on patched Gufo. DFlash2 Q4_K_M reaches 152.63 tokens per second on mixed prompts and MTP leads on the small Russian subsets.](results.svg)
+![DACAN with DFlash2 reached 152.63 output tokens/s and 3,689.4 prefill tokens/s. The earlier Swift Q8_0 run reached 111.97 and 3,994.8 respectively.](results.svg)
 
 [Get the patch](gufo-dacan.patch) · [Inspect the measurements](measurements.csv) · [Upstream release](https://github.com/gufo-org/gufo/releases/tag/v0.45.0) · [Gufo benchmarks](https://gufo.blog/benchmarks)
+
+## DACAN vs Swift Q8_0
+
+On the 12 mixed prompts, DACAN t12 generated **4,608 tokens in 30.19 s**. Swift Q8_0 took **41.16 s** in the first run and **39.68 s** in the repeat. Swift processed the 1,572-token input faster. Both Swift runs missed the final-number question on that control. DACAN answered it correctly. This single check says little about general quality.
+
+| Model / build | Mixed output tok/s | High output tok/s | Russian off / high | Prefill tok/s at 1,572 | First token, ms |
+|:--|--:|--:|--:|--:|--:|
+| DACAN / t12 | 152.63 | 144.62 | 94.03 / 104.13 | 3,689.4 | 429.5 |
+| DACAN / nv4 | 143.64 | 142.43 | 92.67 / 103.19 | 2,328.7 | 678.3 |
+| Swift Q8_0 / nv4 | 111.97 | 123.33 | 67.70 / 88.12 | 3,994.8 | 396.8 |
+
+Same Strix Halo machine, prompt sets, 262,144 context and DFlash2 Q4_K_M. The [earlier measurements](reference.csv) used our initial Gufo 0.45.0 build (nv4) for both models. The published patch is t12. Swift Q8_0 was measured on nv4 only. **+36.3%** mixed throughput for t12 versus the first Swift run therefore includes both model and build differences. On nv4 alone the gap was **+28.3%**. The reverse-order repeat on nv4 gave 143.64 vs 116.12 output tok/s and 2,328.3 vs 3,973.9 prefill tok/s. High reasoning was run once.
+
+On high reasoning the answers differed in length. DACAN t12 generated 13,651 tokens in 94.39 s, while Swift generated 11,199 in 90.80 s. Swift finished that set sooner despite its lower token rate.
 
 ## What’s in the patch
 
@@ -19,7 +33,22 @@ When [u/fedeizzo shared the Gufo team’s Christmas release](https://www.reddit.
 
 This is an experimental downstream patch. It touches shared Qwen4 paths. Other models, graphics targets, vision and concurrent serving remain untested. Keep a separate build. Diagnostic trace flags can log sensitive inference details and should stay off during normal use.
 
-## Picking a drafter
+## Prefill and time to first token
+
+Prefill measures how fast Gufo processes input. On the first request of two **Hermes** runs with DFlash2 Q4_K_M, Gufo processed all **3,365 input tokens** with zero cache hits. Run 1 reached **3,681.0 tokens/s** with the first token at **919.4 ms**. Run 2 reached **3,580.3 tokens/s** with the first token at **945.1 ms**.
+
+For a comparison across all four modes, we used the same 1,572-token control with a repeated number sequence and a one-token answer. Each mode ran it once. Short prompts show how much input length matters.
+
+| Mode | 1,572 tokens, input tok/s | First token, ms | Short mix, input tok/s | Short high, input tok/s |
+|:--|--:|--:|--:|--:|
+| DFlash2 Q4_K_M | 3,689.4 | 429.5 | 737.6 | 710.0 |
+| DFlash2 Q6_K | 3,685.5 | 429.8 | 738.7 | — |
+| MTP Q8_0 | 3,619.7 | 437.6 | 736.3 | 707.1 |
+| Direct | 3,747.0 | 422.8 | 741.9 | — |
+
+The first two columns refer to the control. Short columns show the median per-request prefill rate for 12 mixed prompts (48–77 input tokens) and eight high-reasoning prompts (47–76). [Server timings](prefill.csv) include input lengths, cache counts and time to first token. All rows have zero cached tokens. These samples cover inputs up to 3,365 tokens. Small differences between single runs may reflect noise.
+
+## Picking a drafter for generation
 
 | Draft mode | Mixed, off | Mixed, high | Russian, off | Russian, high |
 |:--|--:|--:|--:|--:|
@@ -36,7 +65,7 @@ All numbers are tokens/s. Direct uses the **same patched engine and weights** wi
 
 **Quality checks** · Trimmed visible text hashes, token counts and finish reasons matched on 16/16 shared requests across all four modes, including four controls. DFlash2 Q4_K_M and MTP also matched on all 24 shared requests. Hidden reasoning was outside the comparison. Two five-task Hermes runs with DFlash2 each passed 5/5. These checks cover a limited sample. We saw no established speedup in whole-agent wall time.
 
-Run `python3 summarize.py` to recompute the table from the anonymized timings. The original prompts, responses and agent workspaces are private. The CSV supports checking the arithmetic independently. Exact workload replay requires those inputs.
+Run `python3 summarize.py` to recompute both tables from the anonymized timings. Match short prompts between the two CSV files by mode, suite and index. In the prefill file, `check` is the fourth control and `hermes` uses the run number as its index. The original prompts, responses and agent workspaces are private. Exact workload replay requires those inputs.
 
 ## Try it on a separate build
 
