@@ -1,0 +1,9 @@
+test,pairs,same_output,same_cached_length,t12_exact_json,t17_exact_json
+fixed,1,0,1,,
+natural,1,0,1,,
+live,2,1,2,,
+warm,17,12,17,,
+ports,12,12,12,12,12
+lookup,8,8,8,8,8
+ports-reverse,12,12,12,12,12
+lookup-reverse,8,8,8,8,8

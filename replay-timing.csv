@@ -1,0 +1,7 @@
+series,build,requests,output_tokens,http_seconds,tokens_per_second
+warm,t12,17,2524,19.3279,130.59
+warm,t17,17,2676,20.1789,132.61
+cases,t12,20,5039,34.0479,148.0
+cases,t17,20,6075,38.3522,158.4
+more,t12,20,4772,32.3167,147.66
+more,t17,20,5113,32.9336,155.25

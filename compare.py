@@ -1,4 +1,4 @@
-"""Recompute the t12 head-to-head from numeric, per-request timings."""
+"""Recompute the t17 head-to-head from numeric, per-request timings."""
 import csv
 from pathlib import Path
 from statistics import median

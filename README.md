@@ -4,22 +4,22 @@
 
 When [u/fedeizzo shared the Gufo team’s Christmas release](https://www.reddit.com/r/StrixHalo/comments/1yswxq9/a_christmas_gift_from_the_gufos_team_a_new_big/), we had one question. Could the same APU run a Qwen4 model with NVFP4 experts and still get past 150 tokens/s?
 
-**152.63 output tokens/s** across 12 mixed prompts with DFlash2 Q4_K_M. On a separate 1,572-token input, the same setup reached **3,689.4 prefill tokens/s**. MTP took the lead on the two Russian generation prompts in each set.
+**152.73 output tokens/s** on mixed prompts and **4,419.5 input tokens/s** at 8,219 tokens. The t17 build uses the original t12 path for small batches. At 512 rows and above it pairs gate and up, keeps rows in expert order when scratch space allows, and lets the next stage combine the residual update.
 
-![Original t12 drafter results and matched t12 comparison. DACAN 152.58 vs Swift Q8_0 117.73 output tokens/s.](results.svg)
+![Gufo t17. DACAN and Swift Q8 generation, prefill and first-token latency with the earlier t12 prefill baseline.](results.svg)
 
-[Get the patch](gufo-dacan.patch) · [Inspect the measurements](measurements.csv) · [Upstream release](https://github.com/gufo-org/gufo/releases/tag/v0.45.0) · [Gufo benchmarks](https://gufo.blog/benchmarks)
+[Get the patch](gufo-dacan.patch) · [Inspect the measurements](matched.csv) · [Upstream release](https://github.com/gufo-org/gufo/releases/tag/v0.45.0) · [Gufo benchmarks](https://gufo.blog/benchmarks)
 
 ## DACAN vs Swift Q8_0
 
-**Same t12 binary, same DFlash2 Q4_K_M, same prompts.** We reran both models on one Strix Halo machine, Swift first, then DACAN in a fresh process. For 4,608 output tokens across 12 mixed prompts, DACAN took **30.20 s** and Swift took **39.14 s**. That gives DACAN **29.6% higher throughput** on this run.
+**Same t17 binary, same DFlash2 Q4_K_M, same prompts.** We reran both models on one Strix Halo machine, DACAN first, then Swift in a fresh process. For 4,608 output tokens across 12 mixed prompts, DACAN took **30.17 s** and Swift took **39.14 s**. That gives DACAN **29.7% higher throughput** on this run.
 
-| Model on t12 | Mixed output tok/s | High output tok/s | Russian off / high | Prefill tok/s at 1,572 | First token, ms |
+| Model on t17 | Mixed output tok/s | High output tok/s | Russian off / high | Prefill tok/s at 1,572 | First token, ms |
 |:--|--:|--:|--:|--:|--:|
-| DACAN | 152.58 | 144.58 | 93.96 / 104.08 | 3,694.8 | 428.8 |
-| Swift Q8_0 | 117.73 | 121.26 | 77.68 / 85.56 | 3,993.7 | 396.9 |
+| DACAN | 152.73 | 144.67 | 94.05 / 104.16 | 4,255.1 | 372.8 |
+| Swift Q8_0 | 117.72 | 121.23 | 77.68 / 85.54 | 3,977.0 | 398.2 |
 
-On high reasoning DACAN produced 13,651 tokens in 94.42 s and Swift produced 11,092 in 91.48 s. Different output lengths affect completion time. Swift missed the last-number check on the repeated 1,572-token input while DACAN passed. One check cannot establish general quality.
+On high reasoning DACAN produced 13,651 tokens in 94.36 s and Swift produced 11,092 in 91.49 s. Different output lengths affect completion time. Swift missed the last-number check on the repeated 1,572-token input while DACAN passed. One check cannot establish general quality.
 
 ### How prefill scales
 
@@ -27,14 +27,36 @@ Median server timings across three different random digit sequences per length, 
 
 | Input tokens | DACAN tok/s | Swift Q8_0 tok/s | DACAN vs Swift | DACAN first token | Swift first token |
 |--:|--:|--:|--:|--:|--:|
-| 411 | 2,815.7 | 2,490.0 | +13.1% | 149.7 ms | 168.1 ms |
-| 1,563 | 3,666.7 | 3,914.3 | -6.3% | 429.5 ms | 402.3 ms |
-| 4,123 | 3,831.0 | 4,305.9 | -11.0% | 1,079.0 ms | 960.3 ms |
-| 8,219 | 3,852.3 | 4,364.1 | -11.7% | 2,136.6 ms | 1,886.0 ms |
+| 411 | 2,813.4 | 2,499.2 | +12.6% | 149.8 ms | 167.8 ms |
+| 1,563 | 4,184.3 | 3,903.1 | +7.2% | 376.8 ms | 402.8 ms |
+| 4,123 | 4,421.7 | 4,289.8 | +3.1% | 934.9 ms | 963.7 ms |
+| 8,219 | 4,419.5 | 4,377.4 | +1.0% | 1,862.3 ms | 1,880.0 ms |
 
 Run `python3 compare.py` with Python 3.10+ to recompute the [matched results](matched.csv). Both runs used context 262,144, one client, temperature 0, top_k 1 and the environment below. For each model the first four rows are controls, followed by 12 mixed, eight high and 12 prefill probes. The three sweeps use Python's `random.Random(10000 * repeat + size)`, repeat 0–2, sizes 384, 1536, 4096 and 8192 in order. Join `size // 2` draws of `randrange(10)` with spaces and append ` Return just the last digit.` including the leading space. Lengths above include the chat template.
 
-The [older nv4 results](reference.csv) are historical. The drafter comparison and Hermes measurements below come from the original t12 campaign. Small differences between runs are expected.
+The [older nv4 results](reference.csv) are historical. The drafter comparison and original Hermes measurements below come from the original t12 campaign. Small differences between runs are expected.
+
+### Checking the change from t12
+
+On [the earlier t12 run](matched-t12.csv), DACAN produced 152.58 tokens/s on mixed prompts and 144.58 with high reasoning. The t17 rerun matched t12 on visible text after trimming, output length and finish reason for all 12 mixed and eight high prompts. One Rust answer hit the 2,048-token cap on both versions. Hidden reasoning was outside the comparison.
+
+In a separate 6,144-token high-reasoning run both builds finished the Rust answer at 2,838 tokens with identical visible text. We did not compile the generated Rust. On 4,460- and 5,686-token inputs both models returned correct numbers inside Markdown fences, so neither met a strict raw JSON requirement.
+
+### What changed in Hermes?
+
+The first t17 run passed 13 automated checks in isolated Hermes CLI workspaces. Manual review caught a limitation of the checks. The model found both references to port 9090 but treated two services as aliases without evidence. A t12 control made the same mistake.
+
+We recorded 17 requests from seven sandbox tasks, including tool results, then replayed the same request bodies on both binaries with greedy decoding. Each server saw the same cached token counts. Visible answers or normalized tool calls matched in 12 of 17 requests. The other five differed in wording, tool choice or recommendation. With a cold cache, both builds assigned port 9090 twice on the ambiguous task. After the same preceding request, t17 chose distinct ports and t12 retained the collision. A replay uses fixed tool outputs and does not execute new tool calls.
+
+With a single 3,863-token prompt and a cold cache, the first visible change appeared between t13 and t14, when we changed how the kernel converts NVFP4 to FP16. The same t17 answer came back with panel settings 0, 3 and 7. This isolates the change to a build boundary. We have not established an instruction-level cause.
+
+We then specified that all services listen on the same host and must have distinct ports. We ran 12 port assignments and eight registry lookups, then reversed the build order with new values. Both versions returned the correct JSON on all 40 tasks. The [paired counts](replay.csv) cover 61 request pairs. Each exact JSON score requires a parseable response with the expected keys and values. The test contexts remain private.
+
+### Time to a complete answer
+
+On the 40 structured requests, t17 was faster on 23 individual requests but took **71.29 s in total vs 66.36 s** for t12. Total generated tokens including reasoning rose from 9,811 to 11,188. Effective throughput rose from 147.83 to 156.95 tokens/s. The difference in elapsed time came mainly from port assignments. The separate 17-request replay took 20.18 s on t17 and 19.33 s on t12. See the [server-side times](replay-timing.csv). These are sums of request durations, excluding model startup and actual tool execution. Higher throughput does not guarantee a shorter wait for an agent response.
+
+Run `python3 chart.py` to recreate the chart. The 4K and 8K figures are medians, not guaranteed rates for arbitrary prompts. The t17 comparison used DFlash2 only. The older MTP and direct-generation numbers below are included for context.
 
 ## What’s in the patch
 
@@ -45,7 +67,7 @@ The [older nv4 results](reference.csv) are historical. The drafter comparison an
 
 This is an experimental downstream patch. It touches shared Qwen4 paths. Other models, graphics targets, vision and concurrent serving remain untested. Keep a separate build. Diagnostic trace flags can log sensitive inference details and should stay off during normal use.
 
-## Prefill and time to first token
+## Original t12 prefill and time to first token
 
 Prefill measures how fast Gufo processes input. On the first request of two **Hermes** runs with DFlash2 Q4_K_M, Gufo processed all **3,365 input tokens** with zero cache hits. Run 1 reached **3,681.0 tokens/s** with the first token at **919.4 ms**. Run 2 reached **3,580.3 tokens/s** with the first token at **945.1 ms**.
 
@@ -60,7 +82,9 @@ For a comparison across all four modes, we used the same 1,572-token control wit
 
 The first two columns refer to the control. Short columns show the median per-request prefill rate for 12 mixed prompts (48–77 input tokens) and eight high-reasoning prompts (47–76). [Server timings](prefill.csv) include input lengths, cache counts and time to first token. All rows have zero cached tokens. These samples cover inputs up to 3,365 tokens. Small differences between single runs may reflect noise.
 
-## Picking a drafter for generation
+## Picking a drafter for generation on t12
+
+[View the original t12 drafter and comparison chart](drafters-t12.svg)
 
 | Draft mode | Mixed, off | Mixed, high | Russian, off | Russian, high |
 |:--|--:|--:|--:|--:|
@@ -101,14 +125,14 @@ result/bin/gufo diagnose --section extensions --json
 The two extensions share the model identification path. The license copy satisfies packaging for this reduced build. Use the resulting binary from the same directory. Supply both DACAN shards and your own drafter weights. Set `WEIGHTS` to a directory containing the files named below.
 
 ```bash
-export GUFO_NV_WMMA=1 GUFO_NV_SLOPE=120 GUFO_NV_STRIPES=8
+export GUFO_NV_WMMA=1 GUFO_NV_SLOPE=120 GUFO_NV_STRIPES=8 GUFO_NV_PANEL=7 GUFO_NV_TILE=0
 result/bin/gufo serve llm --host 127.0.0.1 --port 8084 --context 262144 \
   --served-model-name test \
   --model "$WEIGHTS/Qwen4-35B-A3B-Swift-NVFP4-Q8_0-00001-of-00002.gguf" \
   --speculative dflash2 --dflash-model "$WEIGHTS/qwen4-dflash2-Q4_K_M.gguf"
 ```
 
-For MTP replace the final line with `--speculative mtp --mtp-model "$WEIGHTS/mtp-Qwen4-35B-A3B-Q8_0.gguf"`. This was a separate Qwen4 ABL GGUF. The bundled DACAN binary drafter was never tested. For direct generation use `--speculative off`. Stop the test server to return to your original binary.
+The tested t17 fast path requires the panel setting above. Use one GPU without LoRA or tensor parallelism. For MTP replace the final line with `--speculative mtp --mtp-model "$WEIGHTS/mtp-Qwen4-35B-A3B-Q8_0.gguf"`. This was a separate Qwen4 ABL GGUF. The bundled DACAN binary drafter was never tested. For direct generation use `--speculative off`. Stop the test server to return to your original binary.
 
 ## Thank you
 

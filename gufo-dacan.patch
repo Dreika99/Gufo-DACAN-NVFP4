@@ -167,7 +167,7 @@ index 373f9712f96db4e987c6d70fb4671c0d3e8168e4..dddb54c0b441bef27de8e73a4a891737
  }
  
 diff --git a/src/families/qwen/qwen4exp_engine/rocm/executor_layers.cpp b/src/families/qwen/qwen4exp_engine/rocm/executor_layers.cpp
-index 37a6a94185f1c532f4c0482c82d462efbbedc94f..f5bccd72aa2a3bb6272613e5448bc0d2d5687536 100644
+index 37a6a94185f1c532f4c0482c82d462efbbedc94f..d8905babfa295c5fa923a32ec9e22ba33ebf330c 100644
 --- a/src/families/qwen/qwen4exp_engine/rocm/executor_layers.cpp
 +++ b/src/families/qwen/qwen4exp_engine/rocm/executor_layers.cpp
 @@ -1,3 +1,5 @@
@@ -213,7 +213,23 @@ index 37a6a94185f1c532f4c0482c82d462efbbedc94f..f5bccd72aa2a3bb6272613e5448bc0d2
            !MatrixRows(n_tokens) && gdn_fused_state_ && !checkpoint.count &&
            c.ssm_conv_kernel == 4 && heads.ssm_k == 16 && heads.ssm_v == 32 &&
            heads.ssm_dim == 128 && w.rows == channels + heads.SsmValueDim() &&
-@@ -2582,8 +2597,61 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
+@@ -2542,6 +2557,15 @@ bool Executor::JoinSide(std::string* error_msg) const {
+ 
+ bool Executor::WmmaExperts(const DeviceLayer& l, std::uint32_t n_tokens) const {
+   const Config& c = config();
++  static const bool nv_defer = std::getenv("GUFO_NV_WMMA") &&
++      std::getenv("GUFO_NV_PANEL") && (std::atoi(std::getenv("GUFO_NV_PANEL")) & 4);
++  if (nv_defer && default_stages_ && prefill_phase && n_tokens >= 512 &&
++      ExpertMatrixRows(n_tokens) && c.num_experts_used == 8 &&
++      c.hidden_size == 2048 && c.expert_ff == 512 &&
++      l.ffn_gate_exps.type == GgmlType::kNVFP4 &&
++      l.ffn_up_exps.type == GgmlType::kNVFP4 &&
++      l.ffn_down_exps.type == GgmlType::kNVFP4 && !LoraAt(l, kLoraRoutedDown))
++    return true;
+   // Q8_0 gate/up (UD-Q8_K_XL, llama.cpp's Q8_0 conversion) pair only on
+   // the 128-token tiles of prefill passes (RoutedPairQ8F16Kernel).
+   const bool q8_0 = prefill_phase && l.ffn_gate_exps.type == GgmlType::kQ8_0 &&
+@@ -2582,8 +2606,63 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
    // Tiled batches take the WMMA route: assignments compacted by expert
    // into 16-row padded buckets, token rows narrowed to F16 once, then the
    // F16 matrix-core GEMM per (expert, row tile).
@@ -223,7 +239,7 @@ index 37a6a94185f1c532f4c0482c82d462efbbedc94f..f5bccd72aa2a3bb6272613e5448bc0d2
 +  const bool nv_wide = nv_prefill && prefill_phase && routed_wide_tiles_ &&
 +      l.ffn_gate_exps.type == GgmlType::kNVFP4 && !lora && used == 8 &&
 +      c.hidden_size == 2048 && expert_ff == 512 && n_tokens > 8;
-+  const bool wmma_experts = nv_wide || WmmaExperts(l, n_tokens);
++  const bool wmma_experts = nv_wide || (l.ffn_gate_exps.type != GgmlType::kNVFP4 && WmmaExperts(l, n_tokens));
 +  static const bool short_nv = std::getenv("GUFO_NVFP4_BASELINE") == nullptr;
 +  static const bool old_gate = std::getenv("GUFO_NV_OLD_GATE") != nullptr;
 +  static const bool old_down = std::getenv("GUFO_NV_OLD_DOWN") != nullptr;
@@ -260,7 +276,9 @@ index 37a6a94185f1c532f4c0482c82d462efbbedc94f..f5bccd72aa2a3bb6272613e5448bc0d2
 +    RoutedCompact(s_.ids, s_.expert_counts, s_.routed_bounds, s_.routed_cursors,
 +                  s_.rows_token, s_.rows_slot, n_tokens, used, c.num_experts, stream_);
 +    PrepareHalfInput(x, n_tokens, c.hidden_size);
-+    expert_stride_ = c.hidden_size;
++    static const int panel = std::getenv("GUFO_NV_PANEL") ? std::atoi(std::getenv("GUFO_NV_PANEL")) : 3;
++    const bool compact = (panel & 1) && RoutedCompactRows(slots, c.num_experts) <= 2ull * slots;
++    expert_stride_ = n_tokens >= 512 && (panel & 2) ? PaddedExpertStride() : c.hidden_size;
 +    const auto& g = l.ffn_gate_exps;
 +    const auto& u = l.ffn_up_exps;
 +    const auto& d = l.ffn_down_exps;
@@ -269,7 +287,7 @@ index 37a6a94185f1c532f4c0482c82d462efbbedc94f..f5bccd72aa2a3bb6272613e5448bc0d2
 +                   s_.routed_tiles, routed_wide_tiles_, s_.routed_bounds,
 +                   s_.rows_token, s_.rows_slot, reinterpret_cast<__half*>(s_.gate_e),
 +                   reinterpret_cast<__half*>(s_.up_e), reinterpret_cast<__half*>(s_.down_e),
-+                   slots, HalfStride(c.hidden_size), stream_)) {
++                   slots, HalfStride(c.hidden_size), expert_stride_, compact, stream_)) {
 +      AssignError(error_msg, "NVFP4 WMMA prefill failed");
 +      return false;
 +    }
@@ -277,7 +295,7 @@ index 37a6a94185f1c532f4c0482c82d462efbbedc94f..f5bccd72aa2a3bb6272613e5448bc0d2
      RoutedCompact(s_.ids, s_.expert_counts, s_.routed_bounds, s_.routed_cursors,
                    s_.rows_token, s_.rows_slot, n_tokens, used, c.num_experts,
                    stream_);
-@@ -2702,6 +2770,12 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
+@@ -2702,6 +2781,12 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
                                          slots, 1, n_tokens, error_msg)) {
        return false;
      }
@@ -384,7 +402,7 @@ index 4311f67f11fef7bcc3b8859522a905e3cc5b81bb..385a2afae2f597bf722eb2d7f4716fa9
      // A pass whose n-gram rows were not prefetched (a prompt's first) waits
      // for the table read at the PLE layer: yield right after it as well.
 diff --git a/src/families/qwen/qwen4exp_engine/rocm/kernels.hpp b/src/families/qwen/qwen4exp_engine/rocm/kernels.hpp
-index 2990c1f0bf73d8715dad4f5503bae104e7f2758c..79f1c51e593caafd77c183ad2bd2631619b38d91 100644
+index 2990c1f0bf73d8715dad4f5503bae104e7f2758c..4a4980c72351bd496c7736f747832fd0b7f0caa5 100644
 --- a/src/families/qwen/qwen4exp_engine/rocm/kernels.hpp
 +++ b/src/families/qwen/qwen4exp_engine/rocm/kernels.hpp
 @@ -93,6 +93,13 @@ void RestoreGdnState(float* state, RollbackRows snapshots, std::uint32_t keep,
@@ -396,34 +414,53 @@ index 2990c1f0bf73d8715dad4f5503bae104e7f2758c..79f1c51e593caafd77c183ad2bd26316
 +               const std::int32_t* tiles, std::uint32_t ntiles,
 +               const std::int32_t* bounds, const std::int32_t* tokens,
 +               const std::int32_t* slots, __half* g, __half* u, __half* y,
-+               std::size_t count, std::size_t stride, hipStream_t stream);
++               std::size_t count, std::size_t stride, std::size_t pitch_y, bool compact, hipStream_t stream);
 +
  enum class WeightType : std::uint32_t {
    kF32 = 0,
    kF16 = 1,
 diff --git a/src/families/qwen/qwen4exp_engine/rocm/kernels_routed_gemm.hip.cpp b/src/families/qwen/qwen4exp_engine/rocm/kernels_routed_gemm.hip.cpp
-index f87a1717f667823f712797c9edff1945487a408b..27aed158fd138f1fbce09f150dfa6f36c9cd4cbf 100644
+index f87a1717f667823f712797c9edff1945487a408b..f1029edf118b4bbabad0e0d15f2ac14f61644938 100644
 --- a/src/families/qwen/qwen4exp_engine/rocm/kernels_routed_gemm.hip.cpp
 +++ b/src/families/qwen/qwen4exp_engine/rocm/kernels_routed_gemm.hip.cpp
-@@ -567,7 +567,7 @@ __device__ __forceinline__ const __half* RoutedInput(
+@@ -1,3 +1,4 @@
++#include <cstdlib>
+ #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
+ #include "src/families/qwen/qwen4exp_engine/rocm/kernels_common.hip.hpp"
+ #include "src/families/qwen/qwen4exp_engine/rocm/kernels_routed_q8.hip.hpp"
+@@ -567,7 +568,7 @@ __device__ __forceinline__ const __half* RoutedInput(
  // not depend on the tile height or on the other rows in the pass.
  //
  // grid (ceil(m / 128), tiles): `tiles[y]` is expert | (128-token tile << 16).
 -template<WeightType kType>
-+template<WeightType kType, bool nv = false>
++template<WeightType kType, bool nv = false, bool pair = false, int width = 128, bool legacy = false>
  __launch_bounds__(256) __global__
      void RoutedDownF16Kernel(const void* __restrict__ w,
                               const __half* __restrict__ x,
-@@ -577,7 +577,7 @@ __launch_bounds__(256) __global__
+@@ -577,8 +578,8 @@ __launch_bounds__(256) __global__
                               const std::int32_t* __restrict__ rows_out,
                               __half* __restrict__ out, std::size_t m,
                               std::size_t k, std::size_t x_stride,
 -                             std::size_t out_stride) {
-+                             std::size_t out_stride, const float* globals) {
-   constexpr int BN = 128;
+-  constexpr int BN = 128;
++                             std::size_t out_stride, const float* globals, const void* second, const float* second_scale) {
++  constexpr int BN = width;
    constexpr int BK = 2;  // K32 blocks per stage
    constexpr int kTokTiles = BN / 16;
-@@ -610,7 +610,7 @@ __launch_bounds__(256) __global__
+   constexpr bool kQ5 = kType == WeightType::kQ5_1;
+@@ -601,16 +602,17 @@ __launch_bounds__(256) __global__
+   __shared__ __attribute__((aligned(16))) std::uint8_t lds[kLdsBytes];
+   auto* s_act = reinterpret_cast<uint4*>(lds);
+ 
+-  const std::int32_t tile = tiles[blockIdx.y];
++  const std::int32_t tile = tiles[blockIdx.y / (128 / BN)];
+   const int expert = tile & 0xFFFF;
+-  const int t_local = (tile >> 16) * BN;
++  const int t_local = (tile >> 16) * 128 + (blockIdx.y % (128 / BN)) * BN;
+   const int bucket_begin = pad_bounds[expert];
+   const int bucket_rows = pad_bounds[expert + 1] - bucket_begin;
++  if constexpr (BN < 128) if (t_local >= bucket_rows) return;
+   const int live_tok_tiles =
        std::min(kTokTiles, (bucket_rows - t_local + 15) / 16);
    const int num_kb = static_cast<int>(k / 32);
    const int m_i = static_cast<int>(m);
@@ -432,7 +469,25 @@ index f87a1717f667823f712797c9edff1945487a408b..27aed158fd138f1fbce09f150dfa6f36
                                  : kQ6K ? (k / 256) * kQ6KBlockBytes
                                         : (k / 32) * kBlockBytes;
  
-@@ -669,7 +669,16 @@ __launch_bounds__(256) __global__
+@@ -619,14 +621,14 @@ __launch_bounds__(256) __global__
+   const int lane_id = tid & 31;
+   const int sub_lane = lane_id & 15;
+   const int half_id = lane_id >> 4;
+-  const int r_block = static_cast<int>(blockIdx.x) * 128;
++  const int r_block = static_cast<int>(blockIdx.x) * (pair ? 64 : 128);
+   // The K16 half this lane decodes: lo where the WMMA reads A, hi in the
+   // partner lane.
+   const int f_c = half_id ^ (sub_lane & 1);
+-  const int row = r_block + (wave_id * 16) + sub_lane;
++  const int row = r_block + (pair ? wave_id * 8 + (sub_lane & 7) : wave_id * 16 + sub_lane);
+   const bool row_live = row < m_i;
+   const std::uint8_t* w_row =
+-      static_cast<const std::uint8_t*>(w) +
++      static_cast<const std::uint8_t*>(pair && sub_lane >= 8 ? second : w) +
+       (static_cast<std::size_t>(expert) * m +
+        static_cast<std::size_t>(row_live ? row : m_i - 1)) *
+           row_bytes;
+@@ -669,7 +671,16 @@ __launch_bounds__(256) __global__
    for (int i = 0; i < kActFetch; ++i)
      a_data[i] = make_uint4(0u, 0u, 0u, 0u);
    const auto fetch_stage = [&]<int S>(int kb0) {
@@ -450,12 +505,13 @@ index f87a1717f667823f712797c9edff1945487a408b..27aed158fd138f1fbce09f150dfa6f36
        // Superblock: d, dmin, 12 scale/min bytes | 32 high-bit bytes |
        // 128 code bytes; kb0 and kb0 + 1 share the same 32-byte nibble group.
        const int sb32 = kb0 % 8;
-@@ -731,7 +740,21 @@ __launch_bounds__(256) __global__
+@@ -731,7 +742,37 @@ __launch_bounds__(256) __global__
        std::uint32_t scale_bias;
        std::uint32_t q5k_high = 0;
        uint4 c;
 -      if constexpr (kQ5K) {
 +      if constexpr (nv) {
++        if constexpr (legacy) {
 +        // Scale the doubled E2M1 code by half the UE4M3 amplitude.
 +        const unsigned d = w_head[S][kb];
 +        const float scale = d < 8 ? d * (1.0f / 1024.0f)
@@ -469,11 +525,40 @@ index f87a1717f667823f712797c9edff1945487a408b..27aed158fd138f1fbce09f150dfa6f36
 +        };
 +        const uint4 raw = w_codes[S][kb];
 +        c = make_uint4(decode(raw.x), decode(raw.y), decode(raw.x >> 4), decode(raw.y >> 4));
++        } else {
++        // UE4M3 amplitude. All finite E2M1 products are exact in binary16.
++        const unsigned d = w_head[S][kb];
++        const unsigned amplitude = d >= 127 ? 0u : (8u << 10) + (d << 7);
++        // d=1..7 have exponent -9 and require normalization.
++        const float scale = d < 8 ? d * (1.0f / 512.0f) :
++            __half2float(__builtin_bit_cast(__half, static_cast<unsigned short>(amplitude)));
++        scale_bias = __builtin_bit_cast(std::uint32_t, __floats2half2_rn(scale, 0));
++        const auto decode = [](unsigned q) {
++          const unsigned high = __builtin_amdgcn_perm(0x46444240u, 0x3e3c3800u, q & 0x07070707u);
++          return high | ((q & 0x08080808u) << 4);
++        };
++        const uint4 raw = w_codes[S][kb];
++        c = make_uint4(decode(raw.x), decode(raw.y), decode(raw.x >> 4), decode(raw.y >> 4));
++        }
 +      } else if constexpr (kQ5K) {
          const int sb32 = (kb0 % 8) + kb;
          const uint4 h = q5k_h[S];
          const uint4 qh = q5k_qh[S];
-@@ -861,6 +884,7 @@ __launch_bounds__(256) __global__
+@@ -807,7 +848,12 @@ __launch_bounds__(256) __global__
+         } else {
+           nib = words[i] ^ 0x80808080U;
+         }
+-        CodesToHalves(nib, magic, scale2, bias2, h[2 * i], h[2 * i + 1]);
++        if constexpr (nv && !legacy) {
++          const auto lo = __builtin_amdgcn_perm(words[i], 0u, 0x05000400u);
++          const auto hi = __builtin_amdgcn_perm(words[i], 0u, 0x07000600u);
++          h[2*i] = __hmul2(__builtin_bit_cast(__half2, lo), scale2);
++          h[2*i+1] = __hmul2(__builtin_bit_cast(__half2, hi), scale2);
++        } else CodesToHalves(nib, magic, scale2, bias2, h[2 * i], h[2 * i + 1]);
+       }
+       using v8u = __attribute__((__vector_size__(32))) std::uint32_t;
+       v8u own;
+@@ -861,6 +907,7 @@ __launch_bounds__(256) __global__
  
    // Lane (token n, rows 2i + half) holds acc[j][i]: stage F16 values per
    // half tile, then store each token's 128 rows as 16-byte chunks.
@@ -481,16 +566,50 @@ index f87a1717f667823f712797c9edff1945487a408b..27aed158fd138f1fbce09f150dfa6f36
    __half* scratch = reinterpret_cast<__half*>(lds);
  #pragma unroll
    for (int part = 0; part < BN / kEpiTokens; ++part) {
-@@ -874,7 +898,7 @@ __launch_bounds__(256) __global__
+@@ -872,25 +919,34 @@ __launch_bounds__(256) __global__
+     for (int jj = 0; jj < kEpiTokens / 16; ++jj) {
+       const int j = part * (kEpiTokens / 16) + jj;
  #pragma unroll
-       for (int i = 0; i < 8; ++i)
-         scratch[((jj * 16) + sub_lane) * kOutStride + (wave_id * 16) + (2 * i) +
+-      for (int i = 0; i < 8; ++i)
+-        scratch[((jj * 16) + sub_lane) * kOutStride + (wave_id * 16) + (2 * i) +
 -                half_id] = __float2half(acc[j][i]);
-+                half_id] = __float2half(acc[j][i] * global);
++      for (int i = 0; i < (pair ? 4 : 8); ++i) {
++        const float v = acc[j][i] * global;
++        __half value = __float2half(v);
++        if constexpr (pair) {
++          const float gate = __half2float(value);
++          const float up = __half2float(__float2half(acc[j][i+4] * second_scale[expert]));
++          value = __float2half((gate / (1 + __expf(-gate))) * up);
++        }
++        scratch[((jj * 16) + sub_lane) * kOutStride + wave_id * (pair ? 8 : 16) + 2*i + half_id] = value;
++      }
      }
      __syncthreads();
  #pragma unroll
-@@ -1205,6 +1229,36 @@ __launch_bounds__(256) __global__
+-    for (int unit = 0; unit < kEpiTokens * 16 / 256; ++unit) {
++    for (int unit = 0; unit < kEpiTokens * (pair ? 8 : 16) / 256; ++unit) {
+       const int flat = (unit * 256) + tid;
+-      const int tr = flat / 16;
+-      const int chunk = flat % 16;
++      const int tr = flat / (pair ? 8 : 16);
++      const int chunk = flat % (pair ? 8 : 16);
+       const int t = t_local + (part * kEpiTokens) + tr;
+       const int r = r_block + (chunk * 8);
+       if (t >= bucket_rows || r >= m_i)
+         continue;
+-      const std::int32_t dst = rows_out[bucket_begin + t];
++      const std::int32_t dst = pair && !rows_out ? 0 : rows_out[bucket_begin + t];
+       if (dst < 0)
+         continue;
+       const __half* src = scratch + (tr * kOutStride) + (chunk * 8);
+-      __half* o = out + (static_cast<std::size_t>(dst) * out_stride) + r;
++      __half* o = out + (pair && !rows_out ?
++          RoutedPanelAt(bucket_begin, bucket_rows, t_local, t-t_local, r, m) :
++          static_cast<std::size_t>(dst) * out_stride + r);
+       if (m % 8 == 0) {
+         *reinterpret_cast<uint4*>(o) = *reinterpret_cast<const uint4*>(src);
+       } else {
+@@ -1205,6 +1261,68 @@ __launch_bounds__(256) __global__
  
  }  // namespace
  
@@ -500,7 +619,7 @@ index f87a1717f667823f712797c9edff1945487a408b..27aed158fd138f1fbce09f150dfa6f36
 +  u[i] = __float2half((v / (1 + __expf(-v))) * __half2float(u[i]));
 +}
 +
-+bool NvPrefill(const void* gate, const void* up, const void* down,
++static bool NvShortPrefill(const void* gate, const void* up, const void* down,
 +               const float* gs, const float* us, const float* ds, const __half* x,
 +               const std::int32_t* tiles, std::uint32_t ntiles,
 +               const std::int32_t* bounds, const std::int32_t* tokens,
@@ -512,9 +631,9 @@ index f87a1717f667823f712797c9edff1945487a408b..27aed158fd138f1fbce09f150dfa6f36
 +  const auto launch = [&](const void* w, const float* scales, const __half* in,
 +                          const std::int32_t* ids, __half* out,
 +                          int m, int k, std::size_t pitch) {
-+    hipLaunchKernelGGL((RoutedDownF16Kernel<WeightType::kQ8_0, true>),
++    hipLaunchKernelGGL((RoutedDownF16Kernel<WeightType::kQ8_0, true, false, 128, true>),
 +                       dim3(m / 128, ntiles), dim3(256), 0, stream,
-+                       w, in, tiles, bounds, ids, slots, out, m, k, pitch, m, scales);
++                       w, in, tiles, bounds, ids, slots, out, m, k, pitch, m, scales, nullptr, nullptr);
 +    return hipGetLastError() == hipSuccess;
 +  };
 +  if (!launch(gate, gs, x, tokens, g, 512, 2048, stride) ||
@@ -524,15 +643,47 @@ index f87a1717f667823f712797c9edff1945487a408b..27aed158fd138f1fbce09f150dfa6f36
 +         launch(down, ds, u, slots, y, 2048, 512, 512);
 +}
 +
++bool NvPrefill(const void* gate, const void* up, const void* down,
++               const float* gs, const float* us, const float* ds, const __half* x,
++               const std::int32_t* tiles, std::uint32_t ntiles,
++               const std::int32_t* bounds, const std::int32_t* tokens,
++               const std::int32_t* slots, __half* g, __half* u, __half* y,
++               std::size_t count, std::size_t stride, std::size_t pitch_y, bool compact, hipStream_t stream) {
++  if (count < 512 * 8)
++    return NvShortPrefill(gate, up, down, gs, us, ds, x, tiles, ntiles,
++                          bounds, tokens, slots, g, u, y, count, stride, stream);
++  if (!gs || !us || !ds || !ntiles) return false;
++  // All matrices have dimensions divisible by 128. Scatter the two
++  // projections into slot order, then read the result in that order.
++  auto dispatch = [&]<int GW,int DW>() {
++  const auto launch = [&](const void* w, const float* scales, const __half* in,
++                          const std::int32_t* ids, __half* out,
++                          int m, int k, std::size_t pitch) {
++    hipLaunchKernelGGL((RoutedDownF16Kernel<WeightType::kQ8_0, true, false, DW>),
++                       dim3(m / 128, ntiles * (128/DW)), dim3(256), 0, stream,
++                       w, in, tiles, bounds, ids, slots, out, m, k, pitch, pitch_y, scales, nullptr, nullptr);
++    return hipGetLastError() == hipSuccess;
++  };
++  hipLaunchKernelGGL((RoutedDownF16Kernel<WeightType::kQ8_0, true, true, GW>),
++                     dim3(8, ntiles * (128/GW)), dim3(256), 0, stream,
++                     gate, x, tiles, bounds, tokens, compact ? nullptr : slots, u, 512, 2048, stride, 512, gs, up, us);
++  (void)g;
++  (void)count;
++  return hipGetLastError() == hipSuccess &&
++         launch(down, ds, u, compact ? nullptr : slots, y, 2048, 512, 512);
++  };
++  return dispatch.template operator()<128,128>();
++}
++
  std::size_t RoutedCompactRows(std::size_t slots, std::size_t n_experts) {
    return slots + (n_experts * (kRoutedTileTokens - 1));
  }
-@@ -1293,7 +1347,7 @@ bool RoutedF16Gemm(const void* w, WeightType type, const __half* x,
+@@ -1293,7 +1411,7 @@ bool RoutedF16Gemm(const void* w, WeightType type, const __half* x,
          return false;
        hipLaunchKernelGGL(kernel, grid, dim3(kThreads), 0, stream, w, x, tiles,
                           pad_bounds, rows_in, rows_out, out_half, m, k,
 -                         x_stride, out_stride);
-+                         x_stride, out_stride, nullptr);
++                         x_stride, out_stride, nullptr, nullptr, nullptr);
        return true;
      }
      default:
