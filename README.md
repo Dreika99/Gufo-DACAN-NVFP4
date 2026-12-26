@@ -4,13 +4,43 @@
 
 When [u/fedeizzo shared the Gufo team’s Christmas release](https://www.reddit.com/r/StrixHalo/comments/1yswxq9/a_christmas_gift_from_the_gufos_team_a_new_big/), we had one question. Could the same APU run a Qwen4 model with NVFP4 experts and still get past 150 tokens/s?
 
-**152.73 output tokens/s** on mixed prompts and **4,419.5 input tokens/s** at 8,219 tokens. The t17 build uses the original t12 path for small batches. At 512 rows and above it pairs gate and up, keeps rows in expert order when scratch space allows, and lets the next stage combine the residual update.
+**t19 · 152.72 output tokens/s on mixed prompts and 4,427.8 input tokens/s at exactly 4,096 tokens.** On 40 structured requests we got the same 40 correct answers in 65.14 seconds, down from 71.29 seconds on t17. The biggest change since t17 was the number of tokens the model needed to finish.
 
-![Gufo t17. DACAN and Swift Q8 generation, prefill and first-token latency with the earlier t12 prefill baseline.](results.svg)
+![DACAN t19 generation, prompt processing and time to answer](results.svg)
 
-[Get the patch](gufo-dacan.patch) · [Inspect the measurements](matched.csv) · [Upstream release](https://github.com/gufo-org/gufo/releases/tag/v0.45.0) · [Gufo benchmarks](https://gufo.blog/benchmarks)
+[Get the patch](gufo-dacan.patch) · [Inspect the measurements](generation-t19.csv) · [Upstream release](https://github.com/gufo-org/gufo/releases/tag/v0.45.0) · [Gufo benchmarks](https://gufo.blog/benchmarks)
 
-## DACAN vs Swift Q8_0
+## What changed in t19?
+
+We kept t18’s arithmetic and moved the byte offset into the NVFP4 lookup table. The paired kernel now uses a smaller output buffer, skips empty tiles and reads four scales together. Set `GUFO_NV_OPT=7` to enable all three changes. The default is zero.
+
+### How often did we clear 4,400?
+
+| Uncached input tokens | Paired prompts | t18 median | t19 median | t19 wins |
+|---:|---:|---:|---:|---:|
+| 4,096 | 18 | 4,420.9 | 4,427.8 | 11 |
+| 4,123 | 18 | 4,403.5 | 4,408.2 | 10 |
+| 8,219 | 6 | 4,410.5 | 4,415.7 | 6 |
+
+We reversed the run order halfway through each synthetic digit workload. At exactly 4,096 tokens, t19 cleared 4,400 on 16 of 18 prompts, ranging from 4,362.6 to 4,440.9. The median paired gain was 5.6 tokens/s. The spread is too large to claim a reliable win over t18. After a long generation run, three further 4,123-token samples had a median of 4,394.4. [Exact 4K](exact-4k.csv) · [Other lengths](lengths.csv) · [Generation and follow-up samples](generation-t19.csv)
+
+### Time to a complete answer
+
+| Requests | t17 | t18 | t19 | t19 checks |
+|---|---:|---:|---:|---|
+| 40 structured | 71.286 s | 65.132 s | 65.137 s | 40 correct |
+| 17 with recorded tool results | 20.179 s | 19.216 s | 19.211 s | 17 matched t18 |
+| 16 held out | 26.865 s | 26.207 s | 26.209 s | 15 correct |
+
+These are summed server durations on fixed requests. On the first 40, output dropped from 11,188 tokens on t17 to 9,811 on t19, saving **8.6%** in time. Across all 73, t19 matched t18 on visible answers, tool calls, output lengths and stop reasons. Both counted five events where there were six. [Replay data](replay-t19.csv) · [Earlier builds](replay-history.csv) · [Holdout control](holdout-history.csv)
+
+We also ran the installed Hermes CLI with isolated workspaces. Five of six short requests from previous sessions passed. One missed a final period. On 19 practical tasks we counted 16 passes, including two code repairs verified by tests. One recommendation reused a port for two services, one confused timer enablement with current activity, and one CLI run returned an error despite giving the correct route. Its retry passed. These checks cover one small suite without a paired t17 CLI baseline.
+
+Run `python3 chart.py` to regenerate the t19 and t17 charts. The Swift comparison below uses the last build tested on both models.
+
+## DACAN vs Swift Q8_0 · t17 archive
+
+![Gufo t17. DACAN and Swift Q8 generation, prefill and first-token latency with the earlier t12 prefill baseline.](results-t17.svg)
 
 **Same t17 binary, same DFlash2 Q4_K_M, same prompts.** We reran both models on one Strix Halo machine, DACAN first, then Swift in a fresh process. For 4,608 output tokens across 12 mixed prompts, DACAN took **30.17 s** and Swift took **39.14 s**. That gives DACAN **29.7% higher throughput** on this run.
 
@@ -125,14 +155,14 @@ result/bin/gufo diagnose --section extensions --json
 The two extensions share the model identification path. The license copy satisfies packaging for this reduced build. Use the resulting binary from the same directory. Supply both DACAN shards and your own drafter weights. Set `WEIGHTS` to a directory containing the files named below.
 
 ```bash
-export GUFO_NV_WMMA=1 GUFO_NV_SLOPE=120 GUFO_NV_STRIPES=8 GUFO_NV_PANEL=7 GUFO_NV_TILE=0
+export GUFO_NV_WMMA=1 GUFO_NV_SLOPE=120 GUFO_NV_STRIPES=8 GUFO_NV_PANEL=7 GUFO_NV_TILE=0 GUFO_NV_ARITH=3 GUFO_NV_OPT=7
 result/bin/gufo serve llm --host 127.0.0.1 --port 8084 --context 262144 \
   --served-model-name test \
   --model "$WEIGHTS/Qwen4-35B-A3B-Swift-NVFP4-Q8_0-00001-of-00002.gguf" \
   --speculative dflash2 --dflash-model "$WEIGHTS/qwen4-dflash2-Q4_K_M.gguf"
 ```
 
-The tested t17 fast path requires the panel setting above. Use one GPU without LoRA or tensor parallelism. For MTP replace the final line with `--speculative mtp --mtp-model "$WEIGHTS/mtp-Qwen4-35B-A3B-Q8_0.gguf"`. This was a separate Qwen4 ABL GGUF. The bundled DACAN binary drafter was never tested. For direct generation use `--speculative off`. Stop the test server to return to your original binary.
+The tested t19 fast path requires the settings above. Use one GPU without LoRA or tensor parallelism. MTP was measured on t12 only. For MTP replace the final line with `--speculative mtp --mtp-model "$WEIGHTS/mtp-Qwen4-35B-A3B-Q8_0.gguf"`. This was a separate Qwen4 ABL GGUF. The bundled DACAN binary drafter was never tested. For direct generation use `--speculative off`. Stop the test server to return to your original binary.
 
 ## Thank you
 
